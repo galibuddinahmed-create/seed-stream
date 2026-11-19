@@ -41,6 +41,34 @@ where you stopped, and how much time you've spent watching.
   the cache passes the size set in Settings (15 GB to start with), the oldest are deleted.
   **Uninstalling the app deletes all downloaded videos.**
 
+## Cloud streaming (TorBox): the fastest way
+
+With a TorBox account, Seed Stream checks the cloud first:
+
+- **TorBox downloads torrents on its own servers.** Popular ones are already there.
+- **Your phone then plays a normal web link at your full internet speed.** There's no waiting for
+  peers, skipping ahead is near-instant, and your phone doesn't share anything.
+
+**Set it up:**
+1. Sign up at **torbox.app** (there's a free plan to try it; real use needs a paid plan, from
+   about $3/month).
+2. Open **torbox.app/settings** and copy your **API key**.
+3. In Seed Stream: **Settings → Cloud streaming → paste the key → Save & test**. It should say
+   "Connected to TorBox" and show your plan.
+
+**What happens when you open a link:**
+- **Ready in the cloud:** it plays straight away.
+- **Not in the cloud yet:** choose **Stream from peers now**, or **Fetch it in the cloud**. TorBox
+  downloads it (usually a few minutes for a well-shared torrent), and it plays as soon as it's
+  ready.
+- **Something wrong with TorBox** (key, plan limit, TorBox down): you'll see TorBox's message and
+  can stream from peers instead.
+- **Keep for offline** on a cloud video downloads it to the phone at full speed. Progress shows in
+  your notifications.
+
+Your API key is private: TorBox doesn't allow sharing it. To stop using the cloud, switch off
+**Use the cloud first** or tap **Remove my TorBox key**.
+
 ## Speed: what to expect
 
 The app is tuned to be as fast as a torrent allows:

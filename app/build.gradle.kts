@@ -70,4 +70,6 @@ dependencies {
     implementation("org.videolan.android:libvlc-all:3.7.7")
 
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for unit tests (Android's copy only works on a phone)
+    testImplementation("org.json:json:20260814")
 }

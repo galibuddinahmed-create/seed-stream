@@ -26,6 +26,12 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.CloudDownloads
+import com.gahmed.seedstream.cloud.CloudFiles
+import com.gahmed.seedstream.cloud.TbFile
+import com.gahmed.seedstream.cloud.TbItem
+import com.gahmed.seedstream.cloud.TorBoxApi
+import com.gahmed.seedstream.cloud.TorBoxException
 import com.gahmed.seedstream.data.Storage
 import com.gahmed.seedstream.engine.StreamController
 import com.gahmed.seedstream.util.MediaFiles
@@ -37,10 +43,12 @@ import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 import java.util.Locale
+import kotlin.concurrent.thread
 
 /**
- * Full-screen player. Streams from the torrent through the app's local server (or plays a file
- * already on the phone), and records where you are and how long you've watched.
+ * Full-screen player. Plays from one of three places: the torrent through the app's local server
+ * (peers), a TorBox cloud link, or a file already on the phone. Records where you are and how
+ * long you've watched.
  */
 class PlayerActivity : Activity() {
 
@@ -88,6 +96,16 @@ class PlayerActivity : Activity() {
     private var scaleIndex = 0
     private var errorShown = false
 
+    // Cloud (TorBox) mode
+    private var cloudUrl: String? = null
+    private var cloudTorrentId = -1
+    private var cloudFileId = -1
+    private var cloudItem: TbItem? = null
+    private var cloudNext: TbFile? = null
+    private val cloudSubtitleUrls = ArrayList<String>()
+    private val addedCloudSubtitles = HashSet<String>()
+    private val isCloud: Boolean get() = cloudUrl != null
+
     private val ticker = object : Runnable {
         override fun run() {
             tick()
@@ -101,6 +119,9 @@ class PlayerActivity : Activity() {
         key = intent.getStringExtra(EXTRA_KEY) ?: run { finish(); return }
         fileIndex = intent.getIntExtra(EXTRA_INDEX, 0)
         local = intent.getBooleanExtra(EXTRA_LOCAL, false)
+        cloudUrl = intent.getStringExtra(EXTRA_URL)
+        cloudTorrentId = intent.getIntExtra(EXTRA_CLOUD_TORRENT, -1)
+        cloudFileId = intent.getIntExtra(EXTRA_CLOUD_FILE, -1)
         startMs = savedInstanceState?.getLong("position") ?: intent.getLongExtra(EXTRA_START_MS, 0L)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildScreen()
@@ -158,6 +179,15 @@ class PlayerActivity : Activity() {
     /** Works out what to play. False (and closes) if it can't. */
     private fun prepare(): Boolean {
         val history = app.history
+        val url = cloudUrl
+        if (url != null) {
+            val entry = history.get(key, fileIndex)
+            videoTitle = entry?.title ?: "Video"
+            mediaUri = Uri.parse(url)
+            pieceBar.visibility = View.GONE
+            loadCloudExtras()
+            return true
+        }
         if (local) {
             val entry = history.get(key, fileIndex)
             val file = entry?.let { File(app.engine.saveDir(key), it.filePath) }
@@ -220,7 +250,7 @@ class PlayerActivity : Activity() {
         mp.attachViews(videoLayout, null, true, false)
         val media = Media(vlc, uri)
         media.setHWDecoderEnabled(true, false)
-        media.addOption(":network-caching=${if (local) 300 else 2500}")
+        media.addOption(":network-caching=${if (local) 300 else if (isCloud) 1500 else 2500}")
         if (startMs > 0) media.addOption(":start-time=${startMs / 1000}")
         mp.setMedia(media)
         media.release()
@@ -301,6 +331,10 @@ class PlayerActivity : Activity() {
             }
             if (ticks % 2 == 0) pieceBar.parts = c.downloadedMap(200)
             if (ticks % 3 == 0) addReadySubtitles()
+        } else if (isCloud) {
+            statsView.text = "☁ Streaming from TorBox at full speed"
+            if (!errorShown) messageView.text = if (busy) "Loading from the cloud…" else ""
+            if (ticks % 3 == 0) addReadySubtitles()
         } else {
             statsView.text = "Playing from your phone"
             if (pieceBar.parts.isEmpty()) pieceBar.parts = BooleanArray(1) { true }
@@ -324,11 +358,17 @@ class PlayerActivity : Activity() {
         savePosition()
         app.history.markFinished(key, fileIndex)
         showControls(true)
-        if (nextIndex >= 0) {
-            val name = controller?.th?.torrentFile()?.files()?.fileName(nextIndex)?.let { MediaFiles.cleanTitle(it) } ?: ""
+        val next = cloudNext
+        val nextName = when {
+            next != null -> MediaFiles.cleanTitle(next.shortName)
+            nextIndex >= 0 ->
+                controller?.th?.torrentFile()?.files()?.fileName(nextIndex)?.let { MediaFiles.cleanTitle(it) } ?: ""
+            else -> null
+        }
+        if (nextName != null) {
             AlertDialog.Builder(this)
                 .setTitle("Finished")
-                .setMessage("Play the next episode?\n\n$name")
+                .setMessage("Play the next episode?\n\n$nextName")
                 .setPositiveButton("Play next") { _, _ -> playNext() }
                 .setNegativeButton("Close") { _, _ -> finish() }
                 .show()
@@ -339,6 +379,10 @@ class PlayerActivity : Activity() {
     }
 
     private fun playNext() {
+        if (isCloud) {
+            playNextCloud()
+            return
+        }
         val next = nextIndex
         val c = controller ?: return
         if (next < 0) return
@@ -347,6 +391,7 @@ class PlayerActivity : Activity() {
         val fs = ti.files()
         val history = app.history
         val source = history.get(key, fileIndex)?.source ?: ""
+        history.resolveEngineIndex(key, next, fs.fileName(next), fs.fileSize(next))
         history.touch(key, next, MediaFiles.cleanTitle(fs.fileName(next)), ti.name(), fs.filePath(next), fs.fileSize(next), source)
         val e = history.get(key, next)
         val start = if (e != null && WatchRules.shouldOfferResume(e.positionMs, e.durationMs)) WatchRules.resumePoint(e.positionMs) else 0L
@@ -354,10 +399,115 @@ class PlayerActivity : Activity() {
         finish()
     }
 
+    // ---------------------------------------------------------------- cloud (TorBox)
+
+    /** Cloud mode: fetch the torrent's file list once, for its subtitles and the next episode. */
+    private fun loadCloudExtras() {
+        val apiKey = app.prefs.torboxKey
+        val torrentId = cloudTorrentId
+        val fileId = cloudFileId
+        if (apiKey.isBlank() || torrentId < 0) return
+        thread(isDaemon = true) {
+            try {
+                val api = TorBoxApi(apiKey)
+                val item = api.item(torrentId, fresh = false)
+                val video = item.files.firstOrNull { it.id == fileId }
+                val subtitleLinks = if (video == null) emptyList() else {
+                    CloudFiles.subtitlesFor(video, item).take(20).mapNotNull { f ->
+                        try {
+                            api.link(torrentId, f.id)
+                        } catch (e: TorBoxException) {
+                            null
+                        }
+                    }
+                }
+                val next = video?.let { CloudFiles.next(it, item) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    cloudItem = item
+                    cloudNext = next
+                    cloudSubtitleUrls.addAll(subtitleLinks)
+                    nextButton.visibility = if (next != null) View.VISIBLE else View.GONE
+                    addReadySubtitles()
+                }
+            } catch (e: Exception) {
+                // Subtitles and Next are extras; the video itself plays without them.
+            }
+        }
+    }
+
+    private fun playNextCloud() {
+        val item = cloudItem ?: return
+        val next = cloudNext ?: return
+        val apiKey = app.prefs.torboxKey
+        savePosition()
+        val history = app.history
+        val idx = CloudFiles.historyIndex(history.findByFile(key, next.shortName, next.size)?.fileIndex, next.id)
+        val existing = history.get(key, idx)
+        val source = history.get(key, fileIndex)?.source ?: ""
+        history.touch(
+            key, idx, MediaFiles.cleanTitle(next.shortName), item.name,
+            existing?.filePath ?: next.name, next.size, source,
+        )
+        val e = history.get(key, idx)
+        val start = if (e != null && WatchRules.shouldOfferResume(e.positionMs, e.durationMs)) {
+            WatchRules.resumePoint(e.positionMs)
+        } else 0L
+        spinner.visibility = View.VISIBLE
+        thread(isDaemon = true) {
+            val result: Any = try {
+                TorBoxApi(apiKey).link(item.id, next.id)
+            } catch (ex: TorBoxException) {
+                ex
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (result) {
+                    is String -> {
+                        startActivity(cloudIntent(this, key, idx, start, result, item.id, next.id))
+                        finish()
+                    }
+                    is TorBoxException -> {
+                        spinner.visibility = View.GONE
+                        toast("TorBox: ${result.detail}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun toggleCloudKeep() {
+        val entry = app.history.get(key, fileIndex) ?: return
+        if (entry.kept) {
+            CloudDownloads.cancel(this, key, fileIndex)
+            updateKeepButton()
+            toast("Not kept: it may be deleted later to free up space.")
+            return
+        }
+        val torrentId = cloudTorrentId
+        val fileId = cloudFileId
+        if (torrentId < 0 || fileId < 0) return
+        thread(isDaemon = true) {
+            val message = CloudDownloads.keep(this, entry, torrentId, fileId)
+            runOnUiThread {
+                updateKeepButton()
+                toast(message ?: "Downloading it to your phone at full speed. Progress shows in your notifications.")
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- subtitles & tracks
 
     /** Subtitle files that came in the torrent: add each to the player once it has downloaded. */
     private fun addReadySubtitles() {
+        if (isCloud) {
+            val mp = player ?: return
+            for (url in cloudSubtitleUrls) {
+                if (url in addedCloudSubtitles) continue
+                if (mp.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(url), false)) addedCloudSubtitles.add(url)
+            }
+            return
+        }
         val c = controller ?: return
         val mp = player ?: return
         for (i in subtitleFiles) {
@@ -493,6 +643,10 @@ class PlayerActivity : Activity() {
     }
 
     private fun toggleKeep() {
+        if (isCloud) {
+            toggleCloudKeep()
+            return
+        }
         val keep = app.history.get(key, fileIndex)?.kept != true
         app.engine.setKept(key, fileIndex, keep, fileIndex)
         updateKeepButton()
@@ -648,6 +802,9 @@ class PlayerActivity : Activity() {
         const val EXTRA_INDEX = "index"
         const val EXTRA_START_MS = "start_ms"
         const val EXTRA_LOCAL = "local"
+        const val EXTRA_URL = "cloud_url"
+        const val EXTRA_CLOUD_TORRENT = "cloud_torrent"
+        const val EXTRA_CLOUD_FILE = "cloud_file"
 
         fun streamIntent(context: Context, key: String, index: Int, startMs: Long): Intent =
             Intent(context, PlayerActivity::class.java)
@@ -658,5 +815,15 @@ class PlayerActivity : Activity() {
 
         fun localIntent(context: Context, key: String, index: Int, startMs: Long): Intent =
             streamIntent(context, key, index, startMs).putExtra(EXTRA_LOCAL, true)
+
+        /** Plays a TorBox link. [url] contains the API key: it stays inside the app. */
+        fun cloudIntent(
+            context: Context, key: String, index: Int, startMs: Long,
+            url: String, torrentId: Int, fileId: Int,
+        ): Intent =
+            streamIntent(context, key, index, startMs)
+                .putExtra(EXTRA_URL, url)
+                .putExtra(EXTRA_CLOUD_TORRENT, torrentId)
+                .putExtra(EXTRA_CLOUD_FILE, fileId)
     }
 }

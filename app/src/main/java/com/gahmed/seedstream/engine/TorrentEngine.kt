@@ -294,7 +294,9 @@ class TorrentEngine(
     }
 
     private fun needsToStay(key: String, th: TorrentHandle): Boolean {
-        val keptUnfinished = history.forTorrent(key).any { it.kept && !it.complete }
+        val keptUnfinished = history.forTorrent(key).any {
+            it.kept && !it.complete && !HistoryDb.isCloudIndex(it.fileIndex)
+        }
         if (keptUnfinished) return true
         return prefs.keepSharing && try {
             th.status().isFinished()
@@ -333,7 +335,9 @@ class TorrentEngine(
     /** With no screen open, only files you chose to Keep carry on downloading. */
     fun downloadKeptOnly(key: String, th: TorrentHandle) {
         if (!hasMetadata(th)) return
-        val kept = history.forTorrent(key).filter { it.kept && !it.complete }.map { it.fileIndex }.toSet()
+        val kept = history.forTorrent(key)
+            .filter { it.kept && !it.complete && !HistoryDb.isCloudIndex(it.fileIndex) }
+            .map { it.fileIndex }.toSet()
         val n = th.torrentFile().numFiles()
         th.prioritizeFiles(Array(n) { if (it in kept) Priority.DEFAULT else Priority.IGNORE })
         th.clearPieceDeadlines()
@@ -342,6 +346,7 @@ class TorrentEngine(
     /** Turns Keep on/off for a file while its torrent is in the session. */
     fun setKept(key: String, fileIndex: Int, kept: Boolean, streamingFile: Int?) {
         history.setKept(key, fileIndex, kept)
+        if (HistoryDb.isCloudIndex(fileIndex)) return // cloud videos are kept by CloudDownloads
         val th = handle(key) ?: return
         if (!hasMetadata(th)) return
         if (kept) th.filePriority(fileIndex, Priority.DEFAULT)

@@ -38,6 +38,36 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
 - `engine/EngineService`: a dataSync foreground service while any torrent is active. It shows the
   speed, has a "Stop all" action, and pauses the session on metered networks when Wi-Fi only is on.
 
+## Cloud streaming (TorBox, added 2026-11-19)
+- `cloud/TorBoxApi`:
+  - `HttpURLConnection` + `org.json`; responses are `{success, error, detail, data}`;
+  - branch on `error` (plan limits come back as HTTP 500) and show `detail` to the user;
+  - retries HTTP 500 / `*_ERROR` codes 3× (2 s, 5 s, 15 s);
+  - `createtorrent` is **multipart form**, not JSON.
+- **Ready** means `download_finished && download_present` (never use `download_state`).
+- `requestdl` takes the key as a `token` query param. Playback uses the temporary CDN link;
+  DownloadManager Keep uses the `redirect=true` permalink. **Never log the key or links.**
+- `ui/FilesActivity`:
+  - `prefs.cloudReady` → `startCloud()`: `findByHash` (reuse, no download used up) →
+    `isCached` → `create(add_only_if_cached)`;
+  - otherwise "Stream from peers now" / "Fetch it in the cloud" (polls `mylist?id` every 15 s);
+  - the peer path (`startPeers`) holds the engine key only when it's used.
+- `ui/PlayerActivity` cloud mode (`EXTRA_URL`): no engine. `loadCloudExtras()` fetches the file
+  list once, for subtitle links (`addSlave` with https URLs) and Next.
+- **History rows:**
+  - one row per video; cloud-only rows use `HistoryDb.CLOUD_INDEX_BASE` (1,000,000) + TorBox
+    file id;
+  - `findByFile(name, size)` reuses a row made by either path;
+  - peer playback calls `resolveEngineIndex` to move a cloud row to libtorrent's index;
+  - the engine's kept-file logic skips cloud indices.
+- `cloud/CloudDownloads`:
+  - Keep goes to `getExternalFilesDir()/Torrents/<hash>/<row filePath>` (the same place as peer
+    downloads), so local playback just works;
+  - download ids live in the `cloud_downloads` table (DB v2);
+  - `reconcile()` runs in `MainActivity.onResume`.
+- User choice: TorBox only (not Real-Debrid/AllDebrid/Premiumize). The user pastes their own key
+  in Settings.
+
 ## Data
 - `data/HistoryDb` (SQLite):
   - `history(hash, file_index, …, position_ms, duration_ms, watched_ms, finished, kept, complete)`;
@@ -55,5 +85,6 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
 
 ## Not yet verified on a phone
 Everything runtime: time to first frame, seeking, subtitles, kept downloads in the background,
-Wi-Fi-only pausing. Unit tests cover only the pure logic (`PieceMath`, `RangeHeader`,
-`WatchRules`, `MediaFiles`).
+Wi-Fi-only pausing, and the whole TorBox flow (it needs the user's account). Unit tests cover
+only the pure logic (`PieceMath`, `RangeHeader`, `WatchRules`, `MediaFiles`, TorBox response
+parsing, `CloudFiles`).

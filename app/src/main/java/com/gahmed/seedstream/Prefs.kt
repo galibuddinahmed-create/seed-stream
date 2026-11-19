@@ -43,6 +43,18 @@ class Prefs(context: Context) {
             return port
         }
 
+    /** The person's own TorBox API key (from torbox.app/settings). Never logged or shown. */
+    var torboxKey: String
+        get() = sp.getString("torbox_key", "") ?: ""
+        set(v) = sp.edit().putString("torbox_key", v.trim()).apply()
+
+    /** With a TorBox key saved: check the cloud before streaming from peers. */
+    var cloudFirst: Boolean
+        get() = sp.getBoolean("cloud_first", true)
+        set(v) = sp.edit().putBoolean("cloud_first", v).apply()
+
+    val cloudReady: Boolean get() = torboxKey.isNotBlank() && cloudFirst
+
     var askedNotifications: Boolean
         get() = sp.getBoolean("asked_notifications", false)
         set(v) = sp.edit().putBoolean("asked_notifications", v).apply()

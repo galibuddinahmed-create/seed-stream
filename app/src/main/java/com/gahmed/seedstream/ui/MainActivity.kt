@@ -20,11 +20,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.CloudDownloads
+import com.gahmed.seedstream.data.HistoryDb
 import com.gahmed.seedstream.data.Storage
 import com.gahmed.seedstream.data.WatchEntry
 import com.gahmed.seedstream.engine.EngineService
 import com.gahmed.seedstream.util.Net
 import com.gahmed.seedstream.util.WatchRules
+import kotlin.concurrent.thread
 
 /** Home: add a link, see what you're watching, your history and how long you've watched. */
 class MainActivity : Activity() {
@@ -53,6 +56,13 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         render()
+        // Cloud "Keep" downloads that finished while the app was closed.
+        if (app.history.cloudDownloads().isNotEmpty()) {
+            thread(isDaemon = true) {
+                CloudDownloads.reconcile(this)
+                runOnUiThread { if (!isDestroyed) render() }
+            }
+        }
     }
 
     private fun buildScreen() {
@@ -146,12 +156,19 @@ class MainActivity : Activity() {
             e.finished -> parts.add("✓ Finished")
             e.durationMs > 0 -> parts.add("${(e.progress * 100).toInt()}%")
         }
-        if (e.kept) parts.add(if (e.complete) "Kept on phone" else "Keeping… downloading")
+        if (e.kept) parts.add(keepStatus(e))
         else if (e.complete && Nav.isOnPhone(this@MainActivity, e)) parts.add("On phone")
         parts.add(ago(e.lastWatched))
         addView(label(parts.joinToString(" · "), 13f, dim = true))
         setOnClickListener { Nav.openEntry(this@MainActivity, e) }
         setOnLongClickListener { showOptions(e); true }
+    }
+
+    private fun keepStatus(e: WatchEntry): String {
+        if (e.complete) return "Kept on phone"
+        val progress = CloudDownloads.progress(this, e.key, e.fileIndex) ?: return "Keeping… downloading"
+        val (done, total) = progress
+        return if (total > 0) "Keeping… ${done * 100 / total}%" else "Keeping… starting"
     }
 
     private fun ago(time: Long): String =
@@ -177,6 +194,23 @@ class MainActivity : Activity() {
 
     private fun toggleKeep(e: WatchEntry) {
         val keep = !e.kept
+        if (HistoryDb.isCloudIndex(e.fileIndex)) {
+            // First watched from TorBox: keep it by downloading from the cloud.
+            if (!keep) {
+                CloudDownloads.cancel(this, e.key, e.fileIndex)
+                render()
+                return
+            }
+            toast("Asking TorBox…")
+            thread(isDaemon = true) {
+                val message = CloudDownloads.keepFromHistory(this, e)
+                runOnUiThread {
+                    toast(message ?: "Downloading it to your phone at full speed. Progress shows in your notifications.")
+                    render()
+                }
+            }
+            return
+        }
         app.engine.setKept(e.key, e.fileIndex, keep, null)
         if (keep && !e.complete) {
             if (!Net.allowed(this, app.prefs)) {
@@ -195,6 +229,12 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setMessage("Delete the downloaded files for \"${e.torrentName.ifBlank { e.title }}\"? Your watch history stays.")
             .setPositiveButton("Delete") { _, _ ->
+                // Stop any cloud Keep downloads for this torrent first.
+                for (row in app.history.forTorrent(e.key)) {
+                    if (app.history.cloudDownloadFor(row.key, row.fileIndex) != null) {
+                        CloudDownloads.cancel(this, row.key, row.fileIndex)
+                    }
+                }
                 if (app.engine.deleteDownload(e.key)) {
                     toast("Deleted.")
                     linkInput.postDelayed({ render() }, 800)

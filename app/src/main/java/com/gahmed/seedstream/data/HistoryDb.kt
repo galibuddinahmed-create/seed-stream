@@ -41,7 +41,7 @@ data class WatchEntry(
 data class WatchStats(val todayMs: Long, val weekMs: Long, val allMs: Long)
 
 /** Watch history, resume positions and time watched, in a small database on the phone. */
-class HistoryDb(context: Context) : SQLiteOpenHelper(context, "history.db", null, 1) {
+class HistoryDb(context: Context) : SQLiteOpenHelper(context, "history.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -67,9 +67,71 @@ class HistoryDb(context: Context) : SQLiteOpenHelper(context, "history.db", null
             """.trimIndent()
         )
         db.execSQL("CREATE TABLE watch_days(day TEXT PRIMARY KEY, ms INTEGER NOT NULL)")
+        createCloudDownloads(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createCloudDownloads(db)
+    }
+
+    private fun createCloudDownloads(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS cloud_downloads(download_id INTEGER PRIMARY KEY, hash TEXT NOT NULL, file_index INTEGER NOT NULL)"
+        )
+    }
+
+    // ---------------------------------------------------------------- one row per video
+
+    /** The row for this video, found by its file name and size (however it was first played). */
+    fun findByFile(key: String, fileName: String, size: Long): WatchEntry? =
+        forTorrent(key).firstOrNull { it.filePath.substringAfterLast('/') == fileName && it.fileSize == size }
+
+    /**
+     * Peer playback numbers files the way the torrent does. If this video was first watched from
+     * the cloud (cloud-only number), move its row to the torrent's number. Returns [engineIndex].
+     */
+    fun resolveEngineIndex(key: String, engineIndex: Int, fileName: String, size: Long): Int {
+        if (get(key, engineIndex) != null) return engineIndex
+        val other = findByFile(key, fileName, size) ?: return engineIndex
+        if (other.fileIndex != engineIndex) {
+            val db = writableDatabase
+            db.execSQL(
+                "UPDATE history SET file_index=? WHERE $WHERE",
+                arrayOf<Any>(engineIndex, key, other.fileIndex),
+            )
+            db.execSQL(
+                "UPDATE cloud_downloads SET file_index=? WHERE hash=? AND file_index=?",
+                arrayOf<Any>(engineIndex, key, other.fileIndex),
+            )
+        }
+        return engineIndex
+    }
+
+    // ---------------------------------------------------------------- cloud Keep downloads
+
+    fun addCloudDownload(downloadId: Long, key: String, fileIndex: Int) {
+        writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO cloud_downloads(download_id, hash, file_index) VALUES(?, ?, ?)",
+            arrayOf<Any>(downloadId, key, fileIndex),
+        )
+    }
+
+    fun cloudDownloadFor(key: String, fileIndex: Int): Long? =
+        readableDatabase.rawQuery(
+            "SELECT download_id FROM cloud_downloads WHERE hash=? AND file_index=?",
+            arrayOf(key, fileIndex.toString()),
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+
+    fun cloudDownloads(): List<Triple<Long, String, Int>> =
+        readableDatabase.rawQuery("SELECT download_id, hash, file_index FROM cloud_downloads", null).use { c ->
+            val list = ArrayList<Triple<Long, String, Int>>()
+            while (c.moveToNext()) list.add(Triple(c.getLong(0), c.getString(1), c.getInt(2)))
+            list
+        }
+
+    fun removeCloudDownload(downloadId: Long) {
+        writableDatabase.execSQL("DELETE FROM cloud_downloads WHERE download_id=?", arrayOf<Any>(downloadId))
+    }
 
     /** Records that you opened this video (creates it the first time). */
     fun touch(
@@ -173,9 +235,9 @@ class HistoryDb(context: Context) : SQLiteOpenHelper(context, "history.db", null
     fun all(limit: Int = 300): List<WatchEntry> =
         query("SELECT * FROM history ORDER BY last_watched DESC LIMIT $limit")
 
-    /** Kept files that haven't finished downloading: (key, source), one per torrent. */
+    /** Peer-downloaded kept files that haven't finished: (key, source), one per torrent. Cloud ones are separate. */
     fun keptUnfinishedSources(): List<Pair<String, String>> =
-        query("SELECT * FROM history WHERE kept=1 AND complete=0 AND source<>''")
+        query("SELECT * FROM history WHERE kept=1 AND complete=0 AND source<>'' AND file_index<$CLOUD_INDEX_BASE")
             .distinctBy { it.key }
             .map { it.key to it.source }
 
@@ -195,6 +257,7 @@ class HistoryDb(context: Context) : SQLiteOpenHelper(context, "history.db", null
         val db = writableDatabase
         db.delete("history", null, null)
         db.delete("watch_days", null, null)
+        db.delete("cloud_downloads", null, null)
     }
 
     /** Time watched today, in the last 7 days, and ever. */
@@ -247,6 +310,11 @@ class HistoryDb(context: Context) : SQLiteOpenHelper(context, "history.db", null
 
     companion object {
         private const val WHERE = "hash=? AND file_index=?"
+
+        /** Videos first watched from the cloud get numbers from here up (TorBox file id + this). */
+        const val CLOUD_INDEX_BASE = 1_000_000
+
+        fun isCloudIndex(index: Int) = index >= CLOUD_INDEX_BASE
 
         fun dayKey(timeMs: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(timeMs))
     }

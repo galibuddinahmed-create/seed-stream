@@ -6,21 +6,28 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.TorBoxApi
+import com.gahmed.seedstream.cloud.TorBoxException
 import com.gahmed.seedstream.data.Storage
 import com.gahmed.seedstream.util.WatchRules
+import kotlin.concurrent.thread
 
 class SettingsActivity : Activity() {
 
     private lateinit var storageView: TextView
+    private lateinit var cloudStatus: TextView
+    private lateinit var keyInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,6 +38,31 @@ class SettingsActivity : Activity() {
         scroll.padForSystemBars()
 
         root.addView(heading("Settings"))
+
+        root.addView(section("Cloud streaming (TorBox)"))
+        root.addView(note(
+            "TorBox downloads torrents on its own fast servers, and popular ones are already there. " +
+                "They then play at your full internet speed with instant skipping, and your phone doesn't share " +
+                "anything. You need your own TorBox account: sign up at torbox.app, then paste your API key here."
+        ))
+        cloudStatus = label("", 14f).apply { setPadding(0, dp(6), 0, dp(4)) }
+        root.addView(cloudStatus)
+        keyInput = EditText(this).apply {
+            hint = if (prefs.torboxKey.isBlank()) "Paste your TorBox API key" else "Key saved (hidden). Paste a new one to replace it"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+            setTextColor(color(R.color.text))
+            setHintTextColor(color(R.color.text_dim))
+        }
+        root.addView(keyInput, matchWrap(dp(4)))
+        val keyButtons = horizontal()
+        keyButtons.addView(primaryButton("Save & test") { saveAndTestKey() })
+        keyButtons.addView(flatButton("Get my API key") { openTorBoxSettings() })
+        root.addView(keyButtons, matchWrap(dp(4)))
+        root.addView(switch("Use the cloud first", prefs.cloudFirst) { prefs.cloudFirst = it })
+        root.addView(note("On: every link checks TorBox first and falls back to peers. Off: streams from peers like before."))
+        root.addView(flatButton("Remove my TorBox key") { removeKey() })
+        showCloudStatus()
 
         root.addView(section("Data"))
         root.addView(switch("Wi-Fi only", prefs.wifiOnly) { prefs.wifiOnly = it })
@@ -82,6 +114,97 @@ class SettingsActivity : Activity() {
 
         refreshStorage()
     }
+
+    // ---------------------------------------------------------------- TorBox key
+
+    private fun showCloudStatus() {
+        val key = app.prefs.torboxKey
+        if (key.isBlank()) {
+            cloudStatus.setTextColor(color(R.color.text_dim))
+            cloudStatus.text = "Not set up. Videos stream from peers."
+            return
+        }
+        cloudStatus.setTextColor(color(R.color.text_dim))
+        cloudStatus.text = "Checking your TorBox account…"
+        testKey(key, save = false)
+    }
+
+    private fun saveAndTestKey() {
+        val typed = keyInput.text.toString().trim()
+        val key = typed.ifBlank { app.prefs.torboxKey }
+        if (key.isBlank()) {
+            toast("Paste your TorBox API key first. Tap \"Get my API key\" to find it.")
+            return
+        }
+        cloudStatus.setTextColor(color(R.color.text_dim))
+        cloudStatus.text = "Checking the key with TorBox…"
+        testKey(key, save = true)
+    }
+
+    private fun testKey(key: String, save: Boolean) {
+        thread(isDaemon = true) {
+            val result: Any = try {
+                TorBoxApi(key).me()
+            } catch (e: TorBoxException) {
+                e
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (result) {
+                    is com.gahmed.seedstream.cloud.TbUser -> {
+                        if (save) {
+                            app.prefs.torboxKey = key
+                            keyInput.setText("")
+                            keyInput.hint = "Key saved (hidden). Paste a new one to replace it"
+                        }
+                        val until = result.expiresAt?.take(10)?.let { " · paid until $it" } ?: ""
+                        cloudStatus.setTextColor(color(R.color.good))
+                        cloudStatus.text = "Connected to TorBox · ${result.planName} plan$until"
+                    }
+                    is TorBoxException -> {
+                        cloudStatus.setTextColor(color(R.color.problem))
+                        if (result.isBadKey) {
+                            cloudStatus.text = "TorBox says this key isn't valid. Copy it again from torbox.app/settings." +
+                                if (save) " (Not saved.)" else ""
+                        } else if (save) {
+                            // Couldn't check (no internet, TorBox down): keep the key anyway.
+                            app.prefs.torboxKey = key
+                            keyInput.setText("")
+                            cloudStatus.text = "Saved, but couldn't check it right now: ${result.detail}"
+                        } else {
+                            cloudStatus.text = "Couldn't check your TorBox account right now: ${result.detail}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openTorBoxSettings() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://torbox.app/settings")))
+        } catch (e: Exception) {
+            toast("Open torbox.app/settings in your browser.")
+        }
+    }
+
+    private fun removeKey() {
+        if (app.prefs.torboxKey.isBlank()) {
+            toast("No key is saved.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setMessage("Remove your TorBox key from this phone? Videos will stream from peers. Your TorBox account isn't changed.")
+            .setPositiveButton("Remove") { _, _ ->
+                app.prefs.torboxKey = ""
+                keyInput.hint = "Paste your TorBox API key"
+                showCloudStatus()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- storage
 
     private fun refreshStorage() {
         storageView.text = "Checking storage…"
