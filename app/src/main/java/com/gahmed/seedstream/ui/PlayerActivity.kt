@@ -34,6 +34,10 @@ import com.gahmed.seedstream.cloud.TorBoxApi
 import com.gahmed.seedstream.cloud.TorBoxException
 import com.gahmed.seedstream.data.Storage
 import com.gahmed.seedstream.engine.StreamController
+import com.gahmed.seedstream.library.Library
+import com.gahmed.seedstream.library.Title
+import com.gahmed.seedstream.library.Video
+import com.gahmed.seedstream.library.Watched
 import com.gahmed.seedstream.util.MediaFiles
 import com.gahmed.seedstream.util.WatchRules
 import org.videolan.libvlc.LibVLC
@@ -106,6 +110,18 @@ class PlayerActivity : Activity() {
     private val addedCloudSubtitles = HashSet<String>()
     private val isCloud: Boolean get() = cloudUrl != null
 
+    // The next episode from the library: it can be in another torrent, or the next season
+    private var inLibrary = false
+    private var libraryNext: Pair<Title, Video>? = null
+    private var nextDialog: AlertDialog? = null
+    private var countdown: Runnable? = null
+
+    // Dropped cloud connections
+    private var lastTimeMs = 0L
+    private var reconnects = 0
+    private var reconnecting = false
+    private var fetchingLink = false
+
     private val ticker = object : Runnable {
         override fun run() {
             tick()
@@ -128,7 +144,8 @@ class PlayerActivity : Activity() {
         goImmersive()
         if (!prepare()) return
         titleView.text = videoTitle
-        nextButton.visibility = if (nextIndex >= 0) View.VISIBLE else View.GONE
+        findNextInLibrary()
+        showNextButton()
         updateKeepButton()
         startPlayer()
         handler.post(ticker)
@@ -146,12 +163,15 @@ class PlayerActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        // Don't start the next episode while nobody is looking.
+        stopCountdown()
         player?.let { if (it.isPlaying) it.pause() }
         savePosition()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        nextDialog?.dismiss()
         savePosition()
         player?.let {
             it.setEventListener(null)
@@ -221,7 +241,7 @@ class PlayerActivity : Activity() {
         val fs = th.torrentFile().files()
         val allFiles = (0 until fs.numFiles()).map { it to fs.filePath(it) }
         subtitleFiles = MediaFiles.matchingSubtitles(c.filePath, allFiles)
-        val kept = history.forTorrent(key).filter { it.kept && !it.complete }.map { it.fileIndex }
+        val kept = history.peerKeptUnfinished(key).map { it.fileIndex }
         c.start(subtitleFiles, kept)
         controller = c
         videoTitle = MediaFiles.cleanTitle(c.fileName)
@@ -248,16 +268,21 @@ class PlayerActivity : Activity() {
         val mp = MediaPlayer(vlc)
         player = mp
         mp.attachViews(videoLayout, null, true, false)
+        lastTimeMs = startMs
+        setMedia(vlc, mp, uri)
+        mp.setEventListener(object : MediaPlayer.EventListener {
+            override fun onEvent(event: MediaPlayer.Event) = onPlayerEvent(event)
+        })
+        mp.play()
+    }
+
+    private fun setMedia(vlc: LibVLC, mp: MediaPlayer, uri: Uri) {
         val media = Media(vlc, uri)
         media.setHWDecoderEnabled(true, false)
         media.addOption(":network-caching=${if (local) 300 else if (isCloud) 1500 else 2500}")
         if (startMs > 0) media.addOption(":start-time=${startMs / 1000}")
         mp.setMedia(media)
         media.release()
-        mp.setEventListener(object : MediaPlayer.EventListener {
-            override fun onEvent(event: MediaPlayer.Event) = onPlayerEvent(event)
-        })
-        mp.play()
     }
 
     private fun onPlayerEvent(event: MediaPlayer.Event) {
@@ -266,6 +291,7 @@ class PlayerActivity : Activity() {
                 playButton.text = "⏸"
                 vlcBuffering = false
                 ended = false
+                reconnecting = false
                 addReadySubtitles()
                 scheduleHide()
             }
@@ -282,13 +308,23 @@ class PlayerActivity : Activity() {
                     c.videoBytesPerSecond = (c.fileSize * 1000 / durationMs).coerceAtLeast(64 * 1024L)
                 }
             }
-            MediaPlayer.Event.TimeChanged -> if (!userSeeking) showTime(event.timeChanged)
-            MediaPlayer.Event.EndReached -> onEnded()
+            MediaPlayer.Event.TimeChanged -> {
+                if (event.timeChanged > 0) lastTimeMs = event.timeChanged
+                if (!userSeeking) showTime(event.timeChanged)
+            }
+            MediaPlayer.Event.EndReached -> {
+                // A dropped connection also arrives as "end reached": that mustn't count as watched,
+                // or start the next episode. Nor must a link that never played at all.
+                when {
+                    isCloud && (durationMs <= 0 || WatchRules.endedEarly(lastTimeMs, durationMs)) -> reconnect()
+                    durationMs <= 0 -> showError(CANT_PLAY)
+                    WatchRules.endedEarly(lastTimeMs, durationMs) ->
+                        showError("Playback stopped before the end. Go back and play it again: it resumes from here.")
+                    else -> onEnded()
+                }
+            }
             MediaPlayer.Event.EncounteredError -> {
-                errorShown = true
-                messageView.text = "This video couldn't be played. The file may be damaged or in an unusual format."
-                spinner.visibility = View.GONE
-                showControls(true)
+                if (isCloud) reconnect() else showError(CANT_PLAY)
             }
         }
     }
@@ -306,7 +342,9 @@ class PlayerActivity : Activity() {
         if (lastTick > 0 && playing && !waiting && !vlcBuffering) pendingWatchedMs += now - lastTick
         lastTick = now
 
-        val busy = !errorShown && !ended && (waiting || (vlcBuffering && !playing))
+        val busy = !errorShown && !ended && (waiting || reconnecting || (vlcBuffering && !playing))
+        // Played fine for a while since the last reconnect: allow it to reconnect again later.
+        if (playing && ticks % 60 == 0) reconnects = 0
         spinner.visibility = if (busy) View.VISIBLE else View.GONE
 
         if (c != null) {
@@ -345,40 +383,144 @@ class PlayerActivity : Activity() {
 
     private fun savePosition() {
         val mp = player ?: return
-        val length = mp.length
-        val position = if (ended) length else mp.time
+        val length = if (mp.length > 0) mp.length else durationMs
+        val position = when {
+            ended -> length
+            reconnecting || errorShown -> lastTimeMs
+            else -> mp.time
+        }
         app.history.savePosition(key, fileIndex, position, length, pendingWatchedMs)
         pendingWatchedMs = 0
         lastSaved = SystemClock.elapsedRealtime()
     }
 
+    private fun showError(text: String) {
+        errorShown = true
+        messageView.text = text
+        spinner.visibility = View.GONE
+        showControls(true)
+    }
+
+    /** A cloud link that expired (after a long pause, say) or dropped: get a new one and carry on. */
+    private fun reconnect() {
+        if (fetchingLink) return
+        if (reconnects >= MAX_RECONNECTS) {
+            reconnecting = false
+            showError("$CANT_PLAY Or the connection to TorBox was lost: go back and play it again.")
+            return
+        }
+        reconnects++
+        reconnecting = true
+        fetchingLink = true
+        val resumeAt = if (lastTimeMs > 0) lastTimeMs else startMs
+        val apiKey = app.prefs.torboxKey
+        val torrentId = cloudTorrentId
+        val fileId = cloudFileId
+        thread(isDaemon = true) {
+            val url = try {
+                TorBoxApi(apiKey).link(torrentId, fileId)
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                fetchingLink = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val mp = player
+                val vlc = libVlc
+                if (url == null || mp == null || vlc == null) {
+                    reconnecting = false
+                    showError("Lost the connection to TorBox. Go back and play it again when you're online.")
+                    return@runOnUiThread
+                }
+                cloudUrl = url
+                mediaUri = Uri.parse(url)
+                startMs = resumeAt
+                mp.stop()
+                setMedia(vlc, mp, Uri.parse(url))
+                mp.play()
+            }
+        }
+    }
+
+    private fun findNextInLibrary() {
+        if (controller != null) return // playing from peers: next is the next file in the torrent
+        val entry = app.history.get(key, fileIndex) ?: return
+        val (title, video) = app.library.video(key, entry.filePath, entry.fileSize) ?: return
+        inLibrary = true
+        libraryNext = Library.after(title, video, Watched(app.history.everything()))?.let { title to it }
+    }
+
+    private fun showNextButton() {
+        val show = if (inLibrary) libraryNext != null else (nextIndex >= 0 || cloudNext != null)
+        nextButton.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    private fun nextName(): String? {
+        libraryNext?.let { (title, video) -> return Library.fullName(title, video, app.library.guide(title)) }
+        if (inLibrary) return null
+        cloudNext?.let { return MediaFiles.cleanTitle(it.shortName) }
+        if (nextIndex < 0) return null
+        return controller?.th?.torrentFile()?.files()?.fileName(nextIndex)?.let { MediaFiles.cleanTitle(it) } ?: ""
+    }
+
     private fun onEnded() {
+        if (ended) return
         ended = true
         playButton.text = "▶"
         savePosition()
         app.history.markFinished(key, fileIndex)
         showControls(true)
-        val next = cloudNext
-        val nextName = when {
-            next != null -> MediaFiles.cleanTitle(next.shortName)
-            nextIndex >= 0 ->
-                controller?.th?.torrentFile()?.files()?.fileName(nextIndex)?.let { MediaFiles.cleanTitle(it) } ?: ""
-            else -> null
-        }
-        if (nextName != null) {
-            AlertDialog.Builder(this)
-                .setTitle("Finished")
-                .setMessage("Play the next episode?\n\n$nextName")
-                .setPositiveButton("Play next") { _, _ -> playNext() }
-                .setNegativeButton("Close") { _, _ -> finish() }
-                .show()
-        } else {
+        val name = nextName()
+        if (name == null) {
             toast("Finished")
             finish()
+            return
         }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Next episode")
+            .setMessage(name)
+            .setPositiveButton("Play now") { _, _ ->
+                stopCountdown()
+                playNext()
+            }
+            .setNegativeButton("Close") { _, _ ->
+                stopCountdown()
+                finish()
+            }
+            .setOnCancelListener { stopCountdown() }
+            .show()
+        nextDialog = dialog
+        val step = object : Runnable {
+            var left = NEXT_AFTER_SECONDS
+            override fun run() {
+                if (left <= 0) {
+                    countdown = null
+                    dialog.dismiss()
+                    playNext()
+                    return
+                }
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.text = "Play now ($left)"
+                left--
+                handler.postDelayed(this, 1_000)
+            }
+        }
+        countdown = step
+        handler.post(step)
+    }
+
+    private fun stopCountdown() {
+        countdown?.let { handler.removeCallbacks(it) }
+        countdown = null
+        nextDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.text = "Play now"
     }
 
     private fun playNext() {
+        libraryNext?.let { (title, video) ->
+            savePosition()
+            Playback.play(this, title, video, ask = false, started = { finish() })
+            return
+        }
+        if (inLibrary) return
         if (isCloud) {
             playNextCloud()
             return
@@ -391,7 +533,7 @@ class PlayerActivity : Activity() {
         val fs = ti.files()
         val history = app.history
         val source = history.get(key, fileIndex)?.source ?: ""
-        history.resolveEngineIndex(key, next, fs.fileName(next), fs.fileSize(next))
+        history.resolveEngineIndex(key, next, fs.filePath(next), fs.fileSize(next))
         history.touch(key, next, MediaFiles.cleanTitle(fs.fileName(next)), ti.name(), fs.filePath(next), fs.fileSize(next), source)
         val e = history.get(key, next)
         val start = if (e != null && WatchRules.shouldOfferResume(e.positionMs, e.durationMs)) WatchRules.resumePoint(e.positionMs) else 0L
@@ -427,7 +569,7 @@ class PlayerActivity : Activity() {
                     cloudItem = item
                     cloudNext = next
                     cloudSubtitleUrls.addAll(subtitleLinks)
-                    nextButton.visibility = if (next != null) View.VISIBLE else View.GONE
+                    showNextButton()
                     addReadySubtitles()
                 }
             } catch (e: Exception) {
@@ -442,12 +584,12 @@ class PlayerActivity : Activity() {
         val apiKey = app.prefs.torboxKey
         savePosition()
         val history = app.history
-        val idx = CloudFiles.historyIndex(history.findByFile(key, next.shortName, next.size)?.fileIndex, next.id)
+        val idx = CloudFiles.historyIndex(history.findByFile(key, next.name, next.size)?.fileIndex, next.id)
         val existing = history.get(key, idx)
         val source = history.get(key, fileIndex)?.source ?: ""
         history.touch(
             key, idx, MediaFiles.cleanTitle(next.shortName), item.name,
-            existing?.filePath ?: next.name, next.size, source,
+            existing?.filePath ?: MediaFiles.safePath(next.name), next.size, source,
         )
         val e = history.get(key, idx)
         val start = if (e != null && WatchRules.shouldOfferResume(e.positionMs, e.durationMs)) {
@@ -612,8 +754,15 @@ class PlayerActivity : Activity() {
             mp.pause()
         } else {
             if (ended) {
+                // A finished VLC player ignores seeking: load the video again from the start.
+                val vlc = libVlc ?: return
+                val uri = mediaUri ?: return
+                stopCountdown()
                 ended = false
-                mp.setTime(0L)
+                startMs = 0L
+                lastTimeMs = 0L
+                mp.stop()
+                setMedia(vlc, mp, uri)
             }
             mp.play()
         }
@@ -624,6 +773,7 @@ class PlayerActivity : Activity() {
         val mp = player ?: return
         val target = (mp.time + deltaMs).coerceIn(0L, (durationMs - 1_000L).coerceAtLeast(0L))
         mp.setTime(target)
+        lastTimeMs = target
         showTime(target)
         scheduleHide()
     }
@@ -756,7 +906,10 @@ class PlayerActivity : Activity() {
 
                 override fun onStopTrackingTouch(bar: SeekBar) {
                     userSeeking = false
-                    if (durationMs > 0) player?.setTime(bar.progress * durationMs / 1000)
+                    if (durationMs > 0) {
+                        lastTimeMs = bar.progress * durationMs / 1000
+                        player?.setTime(lastTimeMs)
+                    }
                     scheduleHide()
                 }
             })
@@ -798,6 +951,9 @@ class PlayerActivity : Activity() {
 
     companion object {
         private const val REQUEST_SUBTITLE = 20
+        private const val MAX_RECONNECTS = 3
+        private const val NEXT_AFTER_SECONDS = 8
+        private const val CANT_PLAY = "This video couldn't be played. The file may be damaged or in an unusual format."
         const val EXTRA_KEY = "key"
         const val EXTRA_INDEX = "index"
         const val EXTRA_START_MS = "start_ms"

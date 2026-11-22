@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import com.gahmed.seedstream.app
 import com.gahmed.seedstream.data.WatchEntry
+import com.gahmed.seedstream.util.MediaFiles
 import java.io.File
 
 /**
@@ -17,20 +18,19 @@ object CloudDownloads {
 
     private const val TAG = "CloudDownloads"
 
-    private fun safePath(path: String): String =
-        path.split('/').filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/")
-
     /** Starts keeping [entry]. Returns a message for the person, or null when it started. Background thread. */
     fun keep(context: Context, entry: WatchEntry, torrentId: Int, fileId: Int): String? {
         val app = context.app
         val apiKey = app.prefs.torboxKey.ifBlank { return "Add your TorBox key in Settings first." }
         if (entry.key in app.engine.activeKeys()) return "This video is also open as a peer download. Close it and try again."
         val dm = context.getSystemService(DownloadManager::class.java) ?: return "This phone has no download manager."
-        val path = safePath(entry.filePath)
+        val path = MediaFiles.safePath(entry.filePath)
         if (path.isEmpty()) return "Couldn't work out where to save this video."
         return try {
             // A half-finished copy would make the download manager save under another name.
-            File(app.engine.saveDir(entry.key), path).let { if (it.exists()) it.delete() }
+            val target = File(app.engine.saveDir(entry.key), path)
+            if (target.exists()) target.delete()
+            target.parentFile?.mkdirs()
             app.history.cloudDownloadFor(entry.key, entry.fileIndex)?.let {
                 dm.remove(it)
                 app.history.removeCloudDownload(it)
@@ -41,7 +41,8 @@ object CloudDownloads {
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setAllowedOverMetered(!app.prefs.wifiOnly)
                 .setAllowedOverRoaming(false)
-                .setDestinationInExternalFilesDir(context, null, "Torrents/${entry.key}/$path")
+                // Not setDestinationInExternalFilesDir: it breaks names containing # ? or %.
+                .setDestinationUri(Uri.fromFile(target))
             val id = dm.enqueue(request)
             app.history.addCloudDownload(id, entry.key, entry.fileIndex)
             app.history.setKept(entry.key, entry.fileIndex, true)
@@ -119,7 +120,7 @@ object CloudDownloads {
                 api.item(api.create(entry.source, entry.key, onlyIfCached = true))
             }
             if (!item.ready) return "TorBox is still fetching it. Try again when it's ready."
-            val file = CloudFiles.fileFor(item, entry.fileIndex, entry.filePath.substringAfterLast('/'), entry.fileSize)
+            val file = CloudFiles.fileFor(item, entry.fileIndex, entry.filePath, entry.fileSize)
                 ?: return "Couldn't find this video in the cloud copy of the torrent."
             keep(context, entry, item.id, file.id)
         } catch (e: TorBoxException) {

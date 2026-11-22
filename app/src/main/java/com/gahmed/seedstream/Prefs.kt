@@ -55,6 +55,26 @@ class Prefs(context: Context) {
 
     val cloudReady: Boolean get() = torboxKey.isNotBlank() && cloudFirst
 
+    /** Put torrents added through the app into AirLock, TorBox's permanent storage. */
+    var autoAirlock: Boolean
+        get() = sp.getBoolean("auto_airlock", true)
+        set(v) = sp.edit().putBoolean("auto_airlock", v).apply()
+
+    /** Hashes still to be made permanent, once TorBox has finished fetching them. */
+    var airlockPending: Set<String>
+        get() = sp.getStringSet("airlock_pending", null)?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("airlock_pending", v).apply()
+
+    /** Something the home screen should tell the person, until they dismiss it. */
+    var libraryNotice: String
+        get() = sp.getString("library_notice", "") ?: ""
+        set(v) = sp.edit().putString("library_notice", v).apply()
+
+    /** Series artwork and episode lists from TVmaze (which is sent the series' names). */
+    var artwork: Boolean
+        get() = sp.getBoolean("artwork", true)
+        set(v) = sp.edit().putBoolean("artwork", v).apply()
+
     var askedNotifications: Boolean
         get() = sp.getBoolean("asked_notifications", false)
         set(v) = sp.edit().putBoolean("asked_notifications", v).apply()

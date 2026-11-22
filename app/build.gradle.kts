@@ -17,10 +17,11 @@ android {
         targetSdk = 37
         versionCode = ciRunNumber
         versionName = "1.0.$ciRunNumber"
-        // Xiaomi / Redmi / POCO phones are all 64-bit ARM. Shipping only that keeps the APK small.
-        ndk {
-            abiFilters.add("arm64-v8a")
-        }
+        buildConfigField("String", "TEST_SERVER", "\"\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
@@ -36,7 +37,19 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // For the emulator test only: x86_64 libraries, and a stand-in for TorBox and TVmaze.
+            ndk {
+                abiFilters.addAll(listOf("arm64-v8a", "x86_64"))
+            }
+            val testServer = providers.gradleProperty("testServer").getOrElse("")
+            buildConfigField("String", "TEST_SERVER", "\"$testServer\"")
+        }
         getByName("release") {
+            // Xiaomi / Redmi / POCO phones are all 64-bit ARM. Shipping only that keeps the APK small.
+            ndk {
+                abiFilters.add("arm64-v8a")
+            }
             // The torrent engine and the video player are native libraries reached through JNI;
             // shrinking would strip the Java classes they call back into.
             isMinifyEnabled = false
@@ -66,6 +79,7 @@ dependencies {
     // libtorrent (the engine inside qBittorrent and Deluge), via libtorrent4j
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
+    debugImplementation("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
     // VLC's player: plays MKV/MP4/AVI, HEVC, AC3/DTS and built-in subtitles
     implementation("org.videolan.android:libvlc-all:3.7.7")
 

@@ -6,45 +6,67 @@ import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
-import android.text.format.DateUtils
+import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
 import com.gahmed.seedstream.cloud.CloudDownloads
-import com.gahmed.seedstream.data.HistoryDb
 import com.gahmed.seedstream.data.Storage
-import com.gahmed.seedstream.data.WatchEntry
 import com.gahmed.seedstream.engine.EngineService
 import com.gahmed.seedstream.util.Net
-import com.gahmed.seedstream.util.WatchRules
 import kotlin.concurrent.thread
 
-/** Home: add a link, see what you're watching, your history and how long you've watched. */
+/** The home screen: Home, Series, Films and My stuff, and + for adding to the library. */
 class MainActivity : Activity() {
 
-    private lateinit var linkInput: EditText
-    private lateinit var statsView: TextView
-    private lateinit var continueHeader: TextView
-    private lateinit var continueList: LinearLayout
-    private lateinit var historyHeader: TextView
-    private lateinit var historyList: LinearLayout
-    private lateinit var emptyView: TextView
+    private enum class Tab(val text: String, val icon: Int) {
+        HOME("Home", R.drawable.ic_home),
+        SERIES("Series", R.drawable.ic_series),
+        FILMS("Films", R.drawable.ic_film),
+        MINE("My stuff", R.drawable.ic_mine),
+    }
+
+    private var tab = Tab.HOME
+    private val tabViews = HashMap<Tab, Pair<ImageView, TextView>>()
+    private lateinit var scroll: ScrollView
+    private lateinit var page: LinearLayout
+    private lateinit var pages: HomePages
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val libraryChanged: () -> Unit = { render() }
+    private var backCallback: Any? = null
+
+    private val tick = object : Runnable {
+        override fun run() {
+            app.library.refresh()
+            if (app.history.cloudDownloads().isNotEmpty()) reconcileDownloads()
+            handler.postDelayed(this, 10_000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString(STATE_TAB)?.let { name -> tab = Tab.values().firstOrNull { it.name == name } ?: Tab.HOME }
+        pages = HomePages(this)
         buildScreen()
         askForNotifications()
-        if (savedInstanceState == null) handleIntent(intent)
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromRecents) handleIntent(intent)
         resumeBackgroundWork()
     }
 
@@ -53,213 +75,169 @@ class MainActivity : Activity() {
         handleIntent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_TAB, tab.name)
+    }
+
     override fun onResume() {
         super.onResume()
+        app.library.listen(libraryChanged)
         render()
-        // Cloud "Keep" downloads that finished while the app was closed.
-        if (app.history.cloudDownloads().isNotEmpty()) {
-            thread(isDaemon = true) {
-                CloudDownloads.reconcile(this)
-                runOnUiThread { if (!isDestroyed) render() }
-            }
-        }
+        handler.post(tick)
     }
+
+    override fun onPause() {
+        app.library.unlisten(libraryChanged)
+        handler.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    // ---------------------------------------------------------------- layout
 
     private fun buildScreen() {
-        val root = vertical(18)
-        val scroll = ScrollView(this).apply {
+        val root = vertical().apply { setBackgroundColor(color(R.color.background)) }
+        val body = FrameLayout(this)
+        page = vertical()
+        scroll = ScrollView(this).apply {
             isFillViewport = true
-            addView(root)
+            addView(page)
         }
-        setContentView(scroll)
-        scroll.padForSystemBars()
+        body.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
 
-        val top = horizontal()
-        top.addView(heading(getString(R.string.app_name)), weighted())
-        top.addView(flatButton("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
-        root.addView(top)
+        val add = icon(R.drawable.ic_add, 0xFFFFFFFF.toInt()).apply {
+            setPadding(dp(15), dp(15), dp(15), dp(15))
+            background = rounded(color(R.color.accent), 28)
+            elevation = dp(6).toFloat()
+            contentDescription = "Add to library"
+            tappable(borderless = true) { showAdd() }
+        }
+        body.addView(add, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = dp(16)
+            marginEnd = dp(16)
+        })
+        root.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-        linkInput = EditText(this).apply {
+        val bar = horizontal().apply { setBackgroundColor(color(R.color.card)) }
+        for (item in Tab.values()) {
+            val image = icon(item.icon)
+            val text = oneLine(item.text, 11f).apply { gravity = Gravity.CENTER }
+            val button = vertical().apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(58)
+                addView(image, LinearLayout.LayoutParams(dp(24), dp(24)))
+                addView(text, matchWrap(dp(2)))
+                contentDescription = "${item.text} tab"
+                tappable { select(item) }
+            }
+            tabViews[item] = image to text
+            bar.addView(button, weighted())
+        }
+        root.addView(bar, matchWrap())
+        setContentView(root)
+        root.padForSystemBars()
+        showSelectedTab()
+        handleBack()
+    }
+
+    private fun select(next: Tab) {
+        tab = next
+        showSelectedTab()
+        handleBack()
+        render()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun showSelectedTab() {
+        for ((item, views) in tabViews) {
+            val colour = color(if (item == tab) R.color.accent else R.color.text_dim)
+            views.first.imageTintList = ColorStateList.valueOf(colour)
+            views.second.setTextColor(colour)
+        }
+    }
+
+    /** Back goes to Home from the other tabs. (From Android 16, onBackPressed isn't called.) */
+    private fun handleBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val needed = tab != Tab.HOME
+        val current = backCallback as OnBackInvokedCallback?
+        if (needed && current == null) {
+            val callback = OnBackInvokedCallback { select(Tab.HOME) }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            backCallback = callback
+        } else if (!needed && current != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(current)
+            backCallback = null
+        }
+    }
+
+    @Deprecated("Used before Android 13")
+    override fun onBackPressed() {
+        if (tab != Tab.HOME) {
+            select(Tab.HOME)
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    fun render() {
+        if (isFinishing || isDestroyed) return
+        page.removeAllViews()
+        when (tab) {
+            Tab.HOME -> pages.home(page)
+            Tab.SERIES -> pages.grid(page, "Series", series = true)
+            Tab.FILMS -> pages.grid(page, "Films & videos", series = false)
+            Tab.MINE -> pages.mine(page)
+        }
+    }
+
+    // ---------------------------------------------------------------- adding
+
+    fun showAdd() {
+        val toTorBox = app.prefs.cloudReady
+        val input = EditText(this).apply {
             hint = "Paste a magnet link"
-            setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO
+            setSingleLine()
             setTextColor(color(R.color.text))
             setHintTextColor(color(R.color.text_dim))
-            setOnEditorActionListener { _, _, _ -> playTypedLink(); true }
         }
-        root.addView(linkInput, matchWrap(dp(10)))
-
+        val box = vertical(20)
+        box.addView(
+            label(
+                if (toTorBox) "It's saved to your TorBox account and sorted into your library."
+                else "TorBox isn't switched on, so this streams from peers. Connect it in Settings to build a library.",
+                14f, dim = true,
+            )
+        )
+        box.addView(input, matchWrap(dp(10)))
         val buttons = horizontal()
-        buttons.addView(flatButton("Paste") { pasteLink() })
-        buttons.addView(flatButton("Open .torrent file") { pickTorrentFile() }, weighted())
-        buttons.addView(primaryButton("Play") { playTypedLink() })
-        root.addView(buttons, matchWrap(dp(4)))
-
-        statsView = label("", 14f, dim = true).apply { setPadding(0, dp(14), 0, 0) }
-        root.addView(statsView)
-
-        continueHeader = section("Continue watching")
-        root.addView(continueHeader)
-        continueList = vertical()
-        root.addView(continueList)
-
-        historyHeader = section("History")
-        root.addView(historyHeader)
-        historyList = vertical()
-        root.addView(historyList)
-
-        emptyView = label(
-            "Nothing watched yet.\n\nPaste a magnet link above, tap one in your browser, or open a .torrent file. " +
-                "To try it out, use a free open film such as Sintel, Big Buck Bunny or Tears of Steel, " +
-                "or a public-domain film from archive.org.",
-            15f, dim = true,
-        ).apply { setPadding(0, dp(28), 0, 0) }
-        root.addView(emptyView)
-    }
-
-    private fun render() {
-        val history = app.history
-        val stats = history.stats()
-        statsView.text = "Watched: today ${WatchRules.duration(stats.todayMs)} · last 7 days " +
-            "${WatchRules.duration(stats.weekMs)} · all time ${WatchRules.duration(stats.allMs)}"
-
-        val continuing = history.continueWatching()
-        continueList.removeAllViews()
-        continueHeader.visibility = if (continuing.isEmpty()) View.GONE else View.VISIBLE
-        for (e in continuing) continueList.addView(continueRow(e), matchWrap(dp(8)))
-
-        val all = history.all()
-        historyList.removeAllViews()
-        historyHeader.visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
-        for (e in all) historyList.addView(historyRow(e), matchWrap(dp(8)))
-
-        emptyView.visibility = if (all.isEmpty()) View.VISIBLE else View.GONE
-    }
-
-    private fun continueRow(e: WatchEntry): LinearLayout = card().apply {
-        addView(label(e.title, 16f, bold = true))
-        addView(ProgressBar(context, null, 0, android.R.style.Widget_Material_ProgressBar_Horizontal).apply {
-            max = 1000
-            progress = (e.progress * 1000).toInt()
-        }, matchWrap(dp(6)))
-        addView(label("${WatchRules.duration(e.remainingMs)} left · ${ago(e.lastWatched)}", 13f, dim = true))
-        setOnClickListener { Nav.openEntry(this@MainActivity, e) }
-        setOnLongClickListener { showOptions(e); true }
-    }
-
-    private fun historyRow(e: WatchEntry): LinearLayout = card().apply {
-        addView(label(e.title, 15f, bold = true))
-        val parts = ArrayList<String>()
-        parts.add("Watched ${WatchRules.duration(e.watchedMs)}")
-        when {
-            e.finished -> parts.add("✓ Finished")
-            e.durationMs > 0 -> parts.add("${(e.progress * 100).toInt()}%")
-        }
-        if (e.kept) parts.add(keepStatus(e))
-        else if (e.complete && Nav.isOnPhone(this@MainActivity, e)) parts.add("On phone")
-        parts.add(ago(e.lastWatched))
-        addView(label(parts.joinToString(" · "), 13f, dim = true))
-        setOnClickListener { Nav.openEntry(this@MainActivity, e) }
-        setOnLongClickListener { showOptions(e); true }
-    }
-
-    private fun keepStatus(e: WatchEntry): String {
-        if (e.complete) return "Kept on phone"
-        val progress = CloudDownloads.progress(this, e.key, e.fileIndex) ?: return "Keeping… downloading"
-        val (done, total) = progress
-        return if (total > 0) "Keeping… ${done * 100 / total}%" else "Keeping… starting"
-    }
-
-    private fun ago(time: Long): String =
-        DateUtils.getRelativeTimeSpanString(time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
-
-    private fun showOptions(e: WatchEntry) {
-        val keepLabel = if (e.kept) "Stop keeping for offline" else "Keep for offline"
-        val options = arrayOf(keepLabel, "Delete downloaded video", "Remove from history")
-        AlertDialog.Builder(this)
-            .setTitle(e.title)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> toggleKeep(e)
-                    1 -> deleteDownload(e)
-                    2 -> {
-                        app.history.remove(e.key, e.fileIndex)
-                        render()
-                    }
-                }
-            }
-            .show()
-    }
-
-    private fun toggleKeep(e: WatchEntry) {
-        val keep = !e.kept
-        if (HistoryDb.isCloudIndex(e.fileIndex)) {
-            // First watched from TorBox: keep it by downloading from the cloud.
-            if (!keep) {
-                CloudDownloads.cancel(this, e.key, e.fileIndex)
-                render()
-                return
-            }
-            toast("Asking TorBox…")
-            thread(isDaemon = true) {
-                val message = CloudDownloads.keepFromHistory(this, e)
-                runOnUiThread {
-                    toast(message ?: "Downloading it to your phone at full speed. Progress shows in your notifications.")
-                    render()
-                }
-            }
-            return
-        }
-        app.engine.setKept(e.key, e.fileIndex, keep, null)
-        if (keep && !e.complete) {
-            if (!Net.allowed(this, app.prefs)) {
-                toast("Will download when you're on Wi-Fi.")
-            } else {
-                // Open it so it can finish downloading in the background.
-                app.engine.resumeKeptDownloads()
-                EngineService.start(this)
-                toast("Downloading in the background. It will stay on your phone.")
-            }
-        }
-        render()
-    }
-
-    private fun deleteDownload(e: WatchEntry) {
-        AlertDialog.Builder(this)
-            .setMessage("Delete the downloaded files for \"${e.torrentName.ifBlank { e.title }}\"? Your watch history stays.")
-            .setPositiveButton("Delete") { _, _ ->
-                // Stop any cloud Keep downloads for this torrent first.
-                for (row in app.history.forTorrent(e.key)) {
-                    if (app.history.cloudDownloadFor(row.key, row.fileIndex) != null) {
-                        CloudDownloads.cancel(this, row.key, row.fileIndex)
-                    }
-                }
-                if (app.engine.deleteDownload(e.key)) {
-                    toast("Deleted.")
-                    linkInput.postDelayed({ render() }, 800)
-                } else {
-                    toast("It's playing right now. Close the player first.")
-                }
-            }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (toTorBox) "Add to your library" else "Play a link")
+            .setView(box)
+            .setPositiveButton(if (toTorBox) "Save" else "Play", null)
             .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    // ---------------------------------------------------------------- adding links
-
-    private fun playTypedLink() {
-        val text = linkInput.text.toString().trim()
-        val magnet = findMagnet(text)
-        if (magnet == null) {
-            toast("That isn't a magnet link. It should start with magnet:?")
-            return
+            .create()
+        buttons.addView(flatButton("Paste") { pasteInto(input) })
+        buttons.addView(flatButton("Open .torrent file") {
+            dialog.dismiss()
+            pickTorrentFile()
+        })
+        box.addView(buttons, matchWrap(dp(4)))
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val magnet = findMagnet(input.text.toString().trim())
+            if (magnet == null) {
+                toast("That isn't a magnet link. It should start with magnet:?")
+            } else {
+                dialog.dismiss()
+                Nav.openSource(this, magnet)
+            }
         }
-        linkInput.setText("")
-        Nav.openSource(this, magnet)
     }
 
-    private fun pasteLink() {
+    private fun pasteInto(input: EditText) {
         val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
         val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this).toString() else ""
         val magnet = findMagnet(text)
@@ -267,8 +245,8 @@ class MainActivity : Activity() {
             toast("No magnet link in the clipboard.")
             return
         }
-        linkInput.setText(magnet)
-        linkInput.setSelection(0)
+        input.setText(magnet)
+        input.setSelection(0)
     }
 
     private fun pickTorrentFile() {
@@ -285,7 +263,7 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_TORRENT && resultCode == RESULT_OK) data?.data?.let { openTorrentUri(it) }
+        if (requestCode == REQUEST_TORRENT && resultCode == RESULT_OK) data?.data?.let { openTorrentUri(it, outside = false) }
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -293,18 +271,36 @@ class MainActivity : Activity() {
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
-                if (uri.scheme.equals("magnet", ignoreCase = true)) Nav.openSource(this, uri.toString())
-                else openTorrentUri(uri)
+                if (uri.scheme.equals("magnet", ignoreCase = true)) openFromOutside(uri.toString())
+                else openTorrentUri(uri, outside = true)
             }
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
                 val magnet = findMagnet(text)
-                if (magnet != null) Nav.openSource(this, magnet) else toast("No magnet link in what you shared.")
+                if (magnet != null) openFromOutside(magnet) else toast("No magnet link in what you shared.")
             }
         }
     }
 
-    private fun openTorrentUri(uri: Uri) {
+    /**
+     * Any web page or app can send a link here, and saving uses up the plan's downloads and
+     * permanent space: so links from outside are confirmed first.
+     */
+    private fun openFromOutside(source: String) {
+        if (!app.prefs.cloudReady) {
+            Nav.openSource(this, source)
+            return
+        }
+        val name = app.engine.magnetName(source) ?: "this torrent"
+        AlertDialog.Builder(this)
+            .setTitle("Save to your library?")
+            .setMessage("“$name” will be added to your TorBox account.")
+            .setPositiveButton("Save") { _, _ -> Nav.openSource(this, source) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun openTorrentUri(uri: Uri, outside: Boolean) {
         val engine = app.engine
         engine.worker.execute {
             val path = try {
@@ -316,13 +312,24 @@ class MainActivity : Activity() {
                 null
             }
             runOnUiThread {
-                if (path == null) toast("That file isn't a valid .torrent file.")
-                else Nav.openSource(this, path)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when {
+                    path == null -> toast("That file isn't a valid .torrent file.")
+                    outside -> openFromOutside(path)
+                    else -> Nav.openSource(this, path)
+                }
             }
         }
     }
 
-    // ---------------------------------------------------------------- start-up chores
+    // ---------------------------------------------------------------- chores
+
+    private fun reconcileDownloads() {
+        thread(isDaemon = true) {
+            CloudDownloads.reconcile(this)
+            runOnUiThread { if (tab == Tab.MINE) render() }
+        }
+    }
 
     private fun askForNotifications() {
         if (Build.VERSION.SDK_INT < 33 || app.prefs.askedNotifications) return
@@ -344,6 +351,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_TORRENT = 10
+        private const val STATE_TAB = "tab"
         private val MAGNET = Regex("magnet:\\?[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
 
         fun findMagnet(text: String): String? = MAGNET.find(text)?.value

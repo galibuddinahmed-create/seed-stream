@@ -13,13 +13,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
-import com.gahmed.seedstream.cloud.CloudDownloads
 import com.gahmed.seedstream.cloud.CloudFiles
-import com.gahmed.seedstream.cloud.TbFile
 import com.gahmed.seedstream.cloud.TbItem
 import com.gahmed.seedstream.cloud.TorBoxApi
 import com.gahmed.seedstream.cloud.TorBoxException
 import com.gahmed.seedstream.data.HistoryDb
+import com.gahmed.seedstream.data.WatchEntry
 import com.gahmed.seedstream.engine.EngineService
 import com.gahmed.seedstream.util.MediaFiles
 import com.gahmed.seedstream.util.Net
@@ -28,12 +27,11 @@ import org.libtorrent4j.TorrentHandle
 import kotlin.concurrent.thread
 
 /**
- * Opens a torrent and lets you pick which video to play (or plays it straight away when there's
- * only one, or when coming from your history).
+ * Opens a torrent.
  *
- * With a TorBox key saved it checks the cloud first: if TorBox has the torrent, videos play from
- * TorBox at full speed. Otherwise you choose between streaming from peers now (the phone's own
- * torrent engine) or letting TorBox fetch it first.
+ * With TorBox switched on, it's saved to the account (and to AirLock, when that setting is on)
+ * and its page in the library opens. While TorBox fetches it, or if TorBox has a problem, it can
+ * be streamed from peers instead: the phone's own torrent engine, with a list of its videos.
  */
 class FilesActivity : Activity() {
 
@@ -44,8 +42,8 @@ class FilesActivity : Activity() {
     private var autoPlayed = false
     private var listShown = false
     private var held = false
-    private var cloudItem: TbItem? = null
     private var fetchingId = -1
+    private var toldLibrary = false
     private val api by lazy { TorBoxApi(app.prefs.torboxKey) }
 
     private lateinit var nameView: TextView
@@ -89,15 +87,14 @@ class FilesActivity : Activity() {
         super.onResume()
         // Coming back from the player: refresh the watched / kept marks.
         val k = key ?: return
-        if (!listShown) return
-        val item = cloudItem
-        if (item != null) showCloudFiles(k, item) else app.engine.handle(k)?.let { showPeerFiles(k, it) }
+        if (listShown) app.engine.handle(k)?.let { showPeerFiles(k, it) }
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         fetchingId = -1
         if (held) key?.let { app.engine.release(it) }
+        if (toldLibrary) app.library.refresh()
         super.onDestroy()
     }
 
@@ -169,7 +166,7 @@ class FilesActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
-    private fun watchedInfo(size: Long, entry: com.gahmed.seedstream.data.WatchEntry?, main: Boolean): String {
+    private fun watchedInfo(size: Long, entry: WatchEntry?, main: Boolean): String {
         val info = ArrayList<String>()
         info.add(WatchRules.size(size))
         if (main) info.add("main video")
@@ -183,13 +180,12 @@ class FilesActivity : Activity() {
         return info.joinToString(" · ")
     }
 
-    // ---------------------------------------------------------------- cloud (TorBox)
+    // ---------------------------------------------------------------- saving to TorBox
 
-    private sealed class CloudCheck {
-        class Ready(val item: TbItem) : CloudCheck()
-        class Fetching(val item: TbItem) : CloudCheck()
-        object NotCached : CloudCheck()
-        class Problem(val error: TorBoxException) : CloudCheck()
+    private sealed class SaveResult {
+        class Saved(val item: TbItem) : SaveResult()
+        object Queued : SaveResult()
+        class Problem(val error: TorBoxException) : SaveResult()
     }
 
     private fun startCloud() {
@@ -199,76 +195,81 @@ class FilesActivity : Activity() {
             return
         }
         setActions()
-        busy("Checking the cloud…")
+        busy("Saving to TorBox…")
         thread(isDaemon = true) {
             val result = try {
-                val existing = api.findByHash(k)
-                when {
-                    existing != null && existing.ready -> CloudCheck.Ready(existing)
-                    existing != null -> CloudCheck.Fetching(existing)
-                    api.isCached(k) -> {
-                        val item = api.item(api.create(source, k, onlyIfCached = true))
-                        if (item.ready) CloudCheck.Ready(item) else CloudCheck.Fetching(item)
-                    }
-                    else -> CloudCheck.NotCached
-                }
+                SaveResult.Saved(saveToTorBox(k))
             } catch (e: TorBoxException) {
-                if (e.code == "DOWNLOAD_NOT_CACHED") CloudCheck.NotCached else CloudCheck.Problem(e)
+                if (e.code == TorBoxApi.QUEUED) SaveResult.Queued else SaveResult.Problem(e)
             } catch (e: Exception) {
-                CloudCheck.Problem(TorBoxException("UNEXPECTED", "Something went wrong talking to TorBox."))
+                SaveResult.Problem(TorBoxException("UNEXPECTED", "Something went wrong talking to TorBox."))
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                // Even if this screen has closed, it's on the account now: tell the library.
+                val closed = isFinishing || isDestroyed
                 when (result) {
-                    is CloudCheck.Ready -> showCloudFiles(k, result.item)
-                    is CloudCheck.Fetching -> showFetching(result.item)
-                    is CloudCheck.NotCached -> showNotCached()
-                    is CloudCheck.Problem -> cloudProblem(result.error)
+                    is SaveResult.Saved -> {
+                        toldLibrary = true
+                        app.library.added(result.item) { if (!isFinishing && !isDestroyed) showState(k, result.item) }
+                    }
+                    is SaveResult.Queued -> {
+                        app.library.addedToQueue(k)
+                        if (!closed) showQueued()
+                    }
+                    is SaveResult.Problem -> if (!closed) cloudProblem(result.error)
                 }
             }
         }
     }
 
-    private fun showNotCached() {
-        showProblem("This one isn't in the cloud yet. Stream it from peers now, or let TorBox fetch it first: usually a few minutes for a well-shared torrent.")
+    private fun saveToTorBox(k: String): TbItem {
+        // Already on the account: adding it again would use up one of the plan's downloads.
+        val existing = api.findByHash(k)
+        if (existing != null && !existing.gone) return existing
+        val item = api.item(api.create(source, k, onlyIfCached = false))
+        if (item.gone) {
+            throw TorBoxException(
+                "GONE",
+                "TorBox no longer has these files. Use Re-download on torbox.app, or stream from peers.",
+            )
+        }
+        return item
+    }
+
+    private fun showState(k: String, item: TbItem) {
+        when {
+            item.ready -> openInLibrary(k, item)
+            item.gone -> cloudProblem(TorBoxException("GONE", "TorBox couldn't fetch this torrent."))
+            else -> showFetching(item)
+        }
+    }
+
+    private fun showQueued() {
+        spinner.visibility = View.GONE
         statusView.setTextColor(color(R.color.text_dim))
+        statusView.text = "TorBox put it in your queue, because all your plan's downloads are busy. " +
+            "It appears in your library once it starts."
         setActions(
-            primaryButton("Stream from peers now") { startPeers() },
-            flatButton("Fetch it in the cloud") { fetchInCloud() },
+            primaryButton("Back to library") { finish() },
+            flatButton("Stream from peers") { startPeers() },
         )
-    }
-
-    private fun fetchInCloud() {
-        val k = key ?: return
-        setActions()
-        busy("Asking TorBox to fetch it…")
-        thread(isDaemon = true) {
-            val result: Any = try {
-                api.item(api.create(source, k, onlyIfCached = false))
-            } catch (e: TorBoxException) {
-                e
-            }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                when (result) {
-                    is TbItem -> if (result.ready) showCloudFiles(k, result) else showFetching(result)
-                    is TorBoxException -> cloudProblem(result)
-                }
-            }
-        }
     }
 
     private fun showFetching(item: TbItem) {
         fetchingId = item.id
+        if (item.name.isNotBlank()) nameView.text = item.name
         val parts = ArrayList<String>()
-        parts.add("TorBox is fetching it: ${(item.progress * 100).toInt()}%")
+        parts.add("Saved. TorBox is fetching it: ${(item.progress * 100).toInt()}%")
         if (item.speed > 0) parts.add(WatchRules.speed(item.speed))
         if (item.etaSeconds in 1..(48 * 3600)) parts.add("about ${WatchRules.duration(item.etaSeconds * 1000)} left")
         var text = parts.joinToString(" · ")
         if (item.stalled) text += "\nTorBox can't find anyone sharing this torrent yet. It may never finish."
-        text += "\nIt will play here as soon as it's ready."
+        text += "\nYou don't need to wait here: it appears in your library when it's ready."
         busy(text)
-        setActions(flatButton("Stream from peers instead") { startPeers() })
+        setActions(
+            primaryButton("Back to library") { finish() },
+            flatButton("Stream from peers") { startPeers() },
+        )
         handler.removeCallbacks(cloudPoll)
         handler.postDelayed(cloudPoll, 15_000)
     }
@@ -286,7 +287,9 @@ class FilesActivity : Activity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed || fetchingId != id) return@runOnUiThread
                 when (result) {
-                    is TbItem -> if (result.ready) showCloudFiles(k, result) else showFetching(result)
+                    is TbItem ->
+                        if (result.fetching) showFetching(result)
+                        else app.library.added(result) { if (!isFinishing && !isDestroyed) showState(k, result) }
                     is TorBoxException -> {
                         statusView.text = "Couldn't check TorBox just now (${result.detail}). Trying again…"
                         handler.postDelayed(cloudPoll, 30_000)
@@ -297,120 +300,53 @@ class FilesActivity : Activity() {
     }
 
     private fun cloudProblem(e: TorBoxException) {
+        fetchingId = -1
         showProblem(
             if (e.isBadKey) "TorBox didn't accept your API key. Check it in Settings."
             else "TorBox: ${e.detail}"
         )
         setActions(
-            *listOfNotNull(
-                primaryButton("Stream from peers") { startPeers() },
-                if (e.isBadKey) settingsButton() else flatButton("Try the cloud again") { startCloud() },
-            ).toTypedArray()
+            primaryButton("Stream from peers") { startPeers() },
+            if (e.isBadKey) settingsButton() else flatButton("Try TorBox again") { startCloud() },
         )
     }
 
-    private fun cloudIndexFor(k: String, f: TbFile): Int =
-        CloudFiles.historyIndex(app.history.findByFile(k, f.shortName, f.size)?.fileIndex, f.id)
-
-    private fun showCloudFiles(k: String, item: TbItem) {
+    /** It's ready: play the video that was asked for, or open its page in the library. */
+    private fun openInLibrary(k: String, item: TbItem) {
         fetchingId = -1
         handler.removeCallbacks(cloudPoll)
-        listShown = true
-        cloudItem = item
         spinner.visibility = View.GONE
-        nameView.text = item.name.ifBlank { nameView.text }
-        val videos = CloudFiles.videos(item)
-        statusView.setTextColor(color(R.color.good))
-        statusView.text = when (videos.size) {
-            0 -> "There are no video files in this torrent."
-            1 -> "☁ Ready in the cloud: plays at full speed · ${WatchRules.size(item.size)}"
-            else -> "☁ Ready in the cloud: plays at full speed · ${videos.size} videos · tap one to play"
-        }
-        setActions(flatButton("Stream from peers instead") { startPeers() })
+        val library = app.library
 
-        val history = app.history
-        val biggest = videos.maxByOrNull { it.size }?.id
-        list.removeAllViews()
-        for (f in videos) {
-            val entry = history.get(k, cloudIndexFor(k, f))
-            list.addView(
-                fileRow(
-                    title = MediaFiles.cleanTitle(f.shortName),
-                    info = watchedInfo(f.size, entry, f.id == biggest && videos.size > 1),
-                    path = if (videos.size > 1) f.name else null,
-                    kept = entry?.kept == true,
-                    onKeep = { checked -> keepCloud(k, item, f, checked) },
-                    onClick = { playCloud(k, item, f) },
-                ),
-                matchWrap(dp(8)),
-            )
-        }
-
-        if (!autoPlayed) {
-            val target = when {
-                playIndex >= 0 -> {
-                    val e = history.get(k, playIndex)
-                    CloudFiles.fileFor(item, playIndex, e?.filePath?.substringAfterLast('/'), e?.fileSize)
-                }
-                videos.size == 1 -> videos[0]
-                else -> null
-            }
-            if (target != null) {
+        if (playIndex >= 0 && !autoPlayed) {
+            val row = app.history.get(k, playIndex)
+            val file = CloudFiles.fileFor(item, playIndex, row?.filePath, row?.fileSize)
+            val found = file?.let { library.video(item.hash.lowercase(), MediaFiles.safePath(it.name), it.size) }
+            if (found != null) {
                 autoPlayed = true
-                playCloud(k, item, target, finishAfter = playIndex >= 0)
+                statusView.setTextColor(color(R.color.text_dim))
+                statusView.text = "Ready in TorBox."
+                setActions(primaryButton("Back to library") { finish() })
+                Playback.play(this, found.first, found.second, ask = true, onFailed = { finish() }, started = { finish() })
+                return
             }
         }
-    }
 
-    /** Makes sure the video has a history row and returns it. */
-    private fun recordCloud(k: String, item: TbItem, f: TbFile): Int {
-        val idx = cloudIndexFor(k, f)
-        val existing = app.history.get(k, idx)
-        app.history.touch(
-            k, idx, MediaFiles.cleanTitle(f.shortName), item.name,
-            existing?.filePath ?: f.name, f.size, source,
-        )
-        return idx
-    }
-
-    private fun playCloud(k: String, item: TbItem, f: TbFile, finishAfter: Boolean = false) {
-        val existing = app.history.get(k, cloudIndexFor(k, f))
-        Nav.askResume(this, existing) { startMs ->
-            val idx = recordCloud(k, item, f)
-            spinner.visibility = View.VISIBLE
-            thread(isDaemon = true) {
-                val result: Any = try {
-                    api.link(item.id, f.id)
-                } catch (e: TorBoxException) {
-                    e
-                }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    spinner.visibility = View.GONE
-                    when (result) {
-                        is String -> {
-                            startActivity(PlayerActivity.cloudIntent(this, k, idx, startMs, result, item.id, f.id))
-                            if (finishAfter) finish()
-                        }
-                        is TorBoxException -> toast("TorBox: ${result.detail}")
-                    }
-                }
+        val titles = library.titlesIn(item.hash)
+        when (titles.size) {
+            0 -> {
+                showProblem("Saved to TorBox, but there are no videos in it to show in your library.")
+                setActions(primaryButton("Back to library") { finish() })
             }
-        }
-    }
-
-    private fun keepCloud(k: String, item: TbItem, f: TbFile, keep: Boolean) {
-        val idx = recordCloud(k, item, f)
-        if (!keep) {
-            CloudDownloads.cancel(this, k, idx)
-            toast("Not kept: it may be deleted later to free up space.")
-            return
-        }
-        val entry = app.history.get(k, idx) ?: return
-        thread(isDaemon = true) {
-            val message = CloudDownloads.keep(this, entry, item.id, f.id)
-            runOnUiThread {
-                toast(message ?: "Downloading it to your phone at full speed. Progress shows in your notifications.")
+            1 -> {
+                val title = titles[0]
+                val season = title.videos.firstOrNull { it.item.id == item.id && !it.isExtra }?.season
+                startActivity(TitleActivity.intent(this, title.key, season))
+                finish()
+            }
+            else -> {
+                toast("Saved to your library: ${titles.size} titles.")
+                finish()
             }
         }
     }
@@ -419,9 +355,12 @@ class FilesActivity : Activity() {
 
     private fun startPeers() {
         val k = key ?: return
+        if (app.history.forTorrent(k).any { app.history.cloudDownloadFor(k, it.fileIndex) != null }) {
+            toast("This is downloading to your phone from TorBox. Let that finish, or stop keeping it, first.")
+            return
+        }
         fetchingId = -1
         handler.removeCallbacks(cloudPoll)
-        cloudItem = null
         listShown = false
         list.removeAllViews()
         setActions()
@@ -504,7 +443,7 @@ class FilesActivity : Activity() {
         list.removeAllViews()
         val biggest = videos.maxByOrNull { it.size }?.index
         for (v in videos) {
-            val entry = history.get(k, v.index) ?: history.findByFile(k, v.name, v.size)
+            val entry = history.get(k, v.index) ?: history.findByFile(k, v.path, v.size)
             list.addView(
                 fileRow(
                     title = MediaFiles.cleanTitle(v.name),
@@ -522,7 +461,7 @@ class FilesActivity : Activity() {
             val target = when {
                 playIndex >= HistoryDb.CLOUD_INDEX_BASE -> {
                     val e = history.get(k, playIndex)
-                    videos.firstOrNull { e != null && it.name == e.filePath.substringAfterLast('/') && it.size == e.fileSize }
+                    videos.firstOrNull { e != null && it.size == e.fileSize && MediaFiles.samePath(it.path, e.filePath) }
                 }
                 playIndex >= 0 -> videos.firstOrNull { it.index == playIndex }
                 videos.size == 1 -> videos[0]
@@ -537,7 +476,7 @@ class FilesActivity : Activity() {
 
     private fun recordPeers(k: String, th: TorrentHandle, v: VideoFile) {
         val history = app.history
-        history.resolveEngineIndex(k, v.index, v.name, v.size)
+        history.resolveEngineIndex(k, v.index, v.path, v.size)
         history.touch(k, v.index, MediaFiles.cleanTitle(v.name), th.torrentFile().name(), v.path, v.size, source)
     }
 
@@ -548,7 +487,7 @@ class FilesActivity : Activity() {
     }
 
     private fun playPeers(k: String, th: TorrentHandle, v: VideoFile, finishAfter: Boolean = false) {
-        app.history.resolveEngineIndex(k, v.index, v.name, v.size)
+        app.history.resolveEngineIndex(k, v.index, v.path, v.size)
         val existing = app.history.get(k, v.index)
         Nav.askResume(this, existing) { startMs ->
             recordPeers(k, th, v)

@@ -26,12 +26,14 @@ object CloudFiles {
     /** History number for a video played from the cloud: its existing row, else a cloud-only number. */
     fun historyIndex(existingIndex: Int?, fileId: Int): Int = existingIndex ?: (HistoryDb.CLOUD_INDEX_BASE + fileId)
 
-    /** Finds the TorBox file for a history row: by its cloud number, else by file name and size. */
-    fun fileFor(item: TbItem, historyIndex: Int, fileName: String?, size: Long?): TbFile? {
+    /** Finds the TorBox file for a history row: by its cloud number, else by path and size. */
+    fun fileFor(item: TbItem, historyIndex: Int, path: String?, size: Long?): TbFile? {
         if (historyIndex >= HistoryDb.CLOUD_INDEX_BASE) {
             item.files.firstOrNull { it.id == historyIndex - HistoryDb.CLOUD_INDEX_BASE }?.let { return it }
         }
-        if (fileName.isNullOrBlank()) return null
-        return item.files.firstOrNull { it.shortName == fileName && (size == null || it.size == size) }
+        if (path.isNullOrBlank()) return null
+        val sameSize = item.files.filter { size == null || it.size == size }
+        return sameSize.firstOrNull { MediaFiles.samePath(it.name, path) }
+            ?: sameSize.singleOrNull { it.shortName == path.substringAfterLast('/') }
     }
 }

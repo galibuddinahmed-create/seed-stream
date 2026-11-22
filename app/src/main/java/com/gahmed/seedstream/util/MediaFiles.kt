@@ -45,6 +45,24 @@ object MediaFiles {
         RegexOption.IGNORE_CASE,
     )
 
+    /** The text up to the first quality / release tag. */
+    fun cutAtTags(text: String): String = junkTags.find(text)?.let { text.substring(0, it.range.first) } ?: text
+
+    /** A path from a torrent, made safe to use inside the app's folder (no "..", no empty parts). */
+    fun safePath(path: String): String =
+        path.split('/').filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/")
+
+    /**
+     * Whether two paths inside one torrent are the same file seen two ways: peers and TorBox can
+     * differ in the torrent's top folder, and only in that.
+     */
+    fun samePath(a: String, b: String): Boolean {
+        if (a == b || a.endsWith("/$b") || b.endsWith("/$a")) return true
+        val pa = a.split('/')
+        val pb = b.split('/')
+        return pa.size > 1 && pa.size == pb.size && pa.drop(1) == pb.drop(1)
+    }
+
     /** "Show.Name.S01E02.Pilot.720p.WEB-DL.x264-GRP.mkv" -> "Show Name S01E02 Pilot". */
     fun cleanTitle(fileName: String): String {
         val name = fileName.substringAfterLast('/')
@@ -97,7 +115,18 @@ object MediaFiles {
         val dir = videoPath.substringBeforeLast('/', "")
         val prefix = if (dir.isEmpty()) "" else "$dir/"
         val candidates = files.filter { (_, path) -> isSubtitle(path) && path.startsWith(prefix) }
-        if (candidates.size <= limit) return candidates.map { it.first }
+        val tag = Regex("s(\\d{1,2})[ ._-]?e(\\d{1,3})", RegexOption.IGNORE_CASE)
+        fun episodeOf(text: String): Pair<Int, Int>? =
+            tag.find(text)?.let { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+
+        val mine = episodeOf(videoPath.substringAfterLast('/'))
+        if (candidates.size <= limit) {
+            if (mine == null) return candidates.map { it.first }
+            // In a season pack, leave out the other episodes' subtitles.
+            return candidates
+                .filter { (_, path) -> episodeOf(path.removePrefix(prefix)).let { it == null || it == mine } }
+                .map { it.first }
+        }
         val videoBase = videoPath.substringAfterLast('/').substringBeforeLast('.').lowercase()
         val episode = Regex("s\\d{1,2}e\\d{1,3}", RegexOption.IGNORE_CASE).find(videoBase)?.value?.lowercase()
         return candidates.filter { (_, path) ->

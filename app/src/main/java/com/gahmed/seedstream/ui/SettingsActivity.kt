@@ -41,9 +41,8 @@ class SettingsActivity : Activity() {
 
         root.addView(section("Cloud streaming (TorBox)"))
         root.addView(note(
-            "TorBox downloads torrents on its own fast servers, and popular ones are already there. " +
-                "They then play at your full internet speed with instant skipping, and your phone doesn't share " +
-                "anything. You need your own TorBox account: sign up at torbox.app, then paste your API key here."
+            "Your TorBox account is your library: what's saved in it appears on the home screen, and plays at " +
+                "your full internet speed. You need your own account: sign up at torbox.app, then paste your API key here."
         ))
         cloudStatus = label("", 14f).apply { setPadding(0, dp(6), 0, dp(4)) }
         root.addView(cloudStatus)
@@ -60,9 +59,22 @@ class SettingsActivity : Activity() {
         keyButtons.addView(flatButton("Get my API key") { openTorBoxSettings() })
         root.addView(keyButtons, matchWrap(dp(4)))
         root.addView(switch("Use the cloud first", prefs.cloudFirst) { prefs.cloudFirst = it })
-        root.addView(note("On: every link checks TorBox first and falls back to peers. Off: streams from peers like before."))
+        root.addView(note("On: links you add are saved to TorBox and join your library. Off: links stream from peers."))
         root.addView(flatButton("Remove my TorBox key") { removeKey() })
         showCloudStatus()
+
+        root.addView(section("Library"))
+        root.addView(switch("Save what I add permanently (AirLock)", prefs.autoAirlock) { prefs.autoAirlock = it })
+        root.addView(note(
+            "AirLock is TorBox's permanent storage: Essential has 300 GB, Standard 500 GB, Pro 1 TB, and the free plan " +
+                "none. Without it, TorBox removes files 30 days after they were last played. Even with it, TorBox can " +
+                "remove files for copyright or server reasons."
+        ))
+        root.addView(switch("Series artwork and episode guides", prefs.artwork) {
+            prefs.artwork = it
+            app.library.updateGuides(force = true)
+        })
+        root.addView(note("From TVmaze.com (CC BY-SA). Only series names are sent there, never your TorBox key."))
 
         root.addView(section("Data"))
         root.addView(switch("Wi-Fi only", prefs.wifiOnly) { prefs.wifiOnly = it })
@@ -136,6 +148,10 @@ class SettingsActivity : Activity() {
             toast("Paste your TorBox API key first. Tap \"Get my API key\" to find it.")
             return
         }
+        if (key.any { it.code <= 32 || it.code >= 127 }) {
+            toast("That doesn't look like an API key: it has spaces or unusual characters. Copy it again.")
+            return
+        }
         cloudStatus.setTextColor(color(R.color.text_dim))
         cloudStatus.text = "Checking the key with TorBox…"
         testKey(key, save = true)
@@ -153,7 +169,7 @@ class SettingsActivity : Activity() {
                 when (result) {
                     is com.gahmed.seedstream.cloud.TbUser -> {
                         if (save) {
-                            app.prefs.torboxKey = key
+                            storeKey(key)
                             keyInput.setText("")
                             keyInput.hint = "Key saved (hidden). Paste a new one to replace it"
                         }
@@ -168,7 +184,7 @@ class SettingsActivity : Activity() {
                                 if (save) " (Not saved.)" else ""
                         } else if (save) {
                             // Couldn't check (no internet, TorBox down): keep the key anyway.
-                            app.prefs.torboxKey = key
+                            storeKey(key)
                             keyInput.setText("")
                             cloudStatus.text = "Saved, but couldn't check it right now: ${result.detail}"
                         } else {
@@ -178,6 +194,13 @@ class SettingsActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun storeKey(key: String) {
+        val changed = key != app.prefs.torboxKey
+        app.prefs.torboxKey = key
+        if (changed) app.library.accountChanged()
+        app.library.refresh(force = true)
     }
 
     private fun openTorBoxSettings() {
@@ -196,7 +219,7 @@ class SettingsActivity : Activity() {
         AlertDialog.Builder(this)
             .setMessage("Remove your TorBox key from this phone? Videos will stream from peers. Your TorBox account isn't changed.")
             .setPositiveButton("Remove") { _, _ ->
-                app.prefs.torboxKey = ""
+                storeKey("")
                 keyInput.hint = "Paste your TorBox API key"
                 showCloudStatus()
             }

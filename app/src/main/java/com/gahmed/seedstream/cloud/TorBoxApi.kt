@@ -1,5 +1,6 @@
 package com.gahmed.seedstream.cloud
 
+import com.gahmed.seedstream.Endpoints
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -33,7 +34,39 @@ data class TbItem(
     val seeds: Int,
     val state: String,
     val files: List<TbFile>,
+    val airlocked: Boolean = false,
+    val expiresAt: String? = null,
+    val createdAt: String = "",
+    val otherHashes: List<String> = emptyList(),
+    val active: Boolean = true,
 ) {
+    fun hasHash(wanted: String): Boolean =
+        hash.equals(wanted, ignoreCase = true) || otherHashes.any { it.equals(wanted, ignoreCase = true) }
+
+    /** TorBox no longer has the files (they expired, went missing, or the download failed). */
+    val gone: Boolean
+        get() = !ready && (
+            // Finished, not present, but still active = being moved into storage, so not gone.
+            (finished && !active) || listOf("expired", "missing", "failed").any { state.contains(it, ignoreCase = true) }
+            )
+
+    /** Still being fetched by TorBox. */
+    val fetching: Boolean get() = !ready && !gone
+
+    /** For the phone's copy of the library; reads back with [TorBoxApi.parseItem]. */
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("hash", hash).put("name", name).put("size", size)
+        .put("download_finished", finished).put("download_present", present)
+        .put("progress", progress).put("download_speed", speed).put("eta", etaSeconds)
+        .put("seeds", seeds).put("download_state", state).put("airlocked", airlocked)
+        .put("expires_at", expiresAt ?: JSONObject.NULL).put("created_at", createdAt)
+        .put("alternative_hashes", JSONArray(otherHashes)).put("active", active)
+        .put("files", JSONArray().also { array ->
+            for (f in files) {
+                array.put(JSONObject().put("id", f.id).put("name", f.name).put("short_name", f.shortName).put("size", f.size))
+            }
+        })
+
     /** TorBox's rule: ready when it's finished AND the files are on its servers. */
     val ready: Boolean get() = finished && present
     val stalled: Boolean get() = state.contains("stalled", ignoreCase = true)
@@ -58,20 +91,36 @@ class TorBoxApi(private val key: String) {
     fun isCached(hash: String): Boolean =
         parseIsCached(call("GET", "/torrents/checkcached?hash=${enc(hash)}&format=list&list_files=false"), hash)
 
+    /**
+     * Everything on the account. TorBox caches this list for 10 minutes, so this always asks for
+     * fresh data, and callers use it sparingly (see LibraryStore).
+     */
+    fun list(): List<TbItem> {
+        val all = ArrayList<TbItem>()
+        var offset = 0
+        while (true) {
+            val data = try {
+                call("GET", "/torrents/mylist?bypass_cache=true&offset=$offset&limit=$PAGE")
+            } catch (e: TorBoxException) {
+                if (e.code == "ITEM_NOT_FOUND") return all
+                throw e
+            }
+            if (data == null) return all
+            val page = data as? JSONArray ?: throw unexpected()
+            for (i in 0 until page.length()) page.optJSONObject(i)?.let { all.add(parseItem(it)) }
+            if (page.length() < PAGE) return all
+            offset += PAGE
+        }
+    }
+
     /** The torrent if it's already on your account (adding it again would use up a download). */
-    fun findByHash(hash: String): TbItem? {
-        val data = try {
-            call("GET", "/torrents/mylist")
-        } catch (e: TorBoxException) {
-            if (e.code == "ITEM_NOT_FOUND") return null
-            throw e
-        }
-        val arr = data as? JSONArray ?: return null
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (o.optString("hash").equals(hash, ignoreCase = true)) return parseItem(o)
-        }
-        return null
+    fun findByHash(hash: String): TbItem? = list().firstOrNull { it.hasHash(hash) }
+
+    /** Puts a torrent in AirLock: TorBox's permanent storage (paid plans). */
+    fun airlock(torrentId: Int) {
+        // Only the fields sent are changed, so the name and tags are left out on purpose.
+        val body = JSONObject().put("torrent_id", torrentId).put("airlocked", true).toString()
+        call("PUT", "/torrents/edittorrent", body.toByteArray(Charsets.UTF_8), "application/json")
     }
 
     /** Adds a magnet link or saved .torrent file to your account and returns its TorBox id. */
@@ -93,7 +142,14 @@ class TorBoxApi(private val key: String) {
             if (e.code == "DUPLICATE_ITEM") return findByHash(hash)?.id ?: throw e
             throw e
         }
-        val id = (data as? JSONObject)?.optInt("torrent_id", -1) ?: -1
+        val added = data as? JSONObject ?: throw unexpected()
+        val id = added.optInt("torrent_id", -1)
+        if (id < 0 && !added.isNull("queued_id")) {
+            throw TorBoxException(
+                QUEUED,
+                "TorBox put it in your queue, because all your plan's downloads are busy. It appears in your library once it starts.",
+            )
+        }
         if (id < 0) throw unexpected()
         return id
     }
@@ -163,6 +219,9 @@ class TorBoxApi(private val key: String) {
             return parseEnvelope(status, text)
         } catch (e: IOException) {
             throw networkProblem()
+        } catch (e: IllegalArgumentException) {
+            // A key with a line break in it. Not rethrown: the original message contains the key.
+            throw TorBoxException("BAD_TOKEN", "That API key has characters TorBox keys don't have.")
         } finally {
             conn.disconnect()
         }
@@ -175,7 +234,12 @@ class TorBoxApi(private val key: String) {
         TorBoxException("UNEXPECTED", "TorBox sent an answer Seed Stream didn't understand. Try again later.")
 
     companion object {
-        const val BASE = "https://api.torbox.app/v1/api"
+        /** Not a failure: added, but waiting for a free download slot. */
+        const val QUEUED = "QUEUED"
+
+        private const val PAGE = 1000
+
+        private val BASE: String get() = Endpoints.torBox
 
         fun planName(plan: Int): String = when (plan) {
             0 -> "Free"
@@ -245,6 +309,12 @@ class TorBoxApi(private val key: String) {
                 seeds = o.optInt("seeds"),
                 state = o.stringOrNull("download_state") ?: "",
                 files = files,
+                airlocked = o.optBoolean("airlocked") || o.optInt("airlocked") == 1,
+                expiresAt = o.stringOrNull("expires_at"),
+                createdAt = o.stringOrNull("created_at") ?: "",
+                otherHashes = o.optJSONArray("alternative_hashes")
+                    ?.let { hashes -> (0 until hashes.length()).map { hashes.optString(it) } }.orEmpty(),
+                active = o.optBoolean("active", true),
             )
         }
 

@@ -5,6 +5,8 @@ import java.util.Locale
 /** When a video counts as watched, when to offer "Resume", and how times are written. Pure Kotlin. */
 object WatchRules {
 
+    const val RESUME_AFTER_MS = 30_000L
+
     /** Finished at 95 %, or (for anything 20 min or longer) once less than 2 min is left: the credits. */
     fun isFinished(positionMs: Long, durationMs: Long): Boolean {
         if (durationMs <= 0 || positionMs <= 0) return false
@@ -14,7 +16,11 @@ object WatchRules {
 
     /** Offer "Resume from …" once you've watched at least 30 s and haven't finished. */
     fun shouldOfferResume(positionMs: Long, durationMs: Long): Boolean =
-        positionMs >= 30_000L && !isFinished(positionMs, durationMs)
+        positionMs >= RESUME_AFTER_MS && !isFinished(positionMs, durationMs)
+
+    /** A stream that stops well short of the end lost its connection; it didn't finish. */
+    fun endedEarly(positionMs: Long, durationMs: Long): Boolean =
+        durationMs > 0 && positionMs < durationMs * 90 / 100 && durationMs - positionMs > 10_000L
 
     /** Start a few seconds before where you stopped, so you remember what was happening. */
     fun resumePoint(positionMs: Long): Long = (positionMs - 3_000L).coerceAtLeast(0L)

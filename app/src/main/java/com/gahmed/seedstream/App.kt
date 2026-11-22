@@ -7,10 +7,13 @@ import com.gahmed.seedstream.engine.EngineService
 import com.gahmed.seedstream.engine.StreamServer
 import com.gahmed.seedstream.engine.TorrentEngine
 import com.gahmed.seedstream.engine.Trackers
+import com.gahmed.seedstream.library.LibraryStore
 
 class App : Application() {
 
     lateinit var prefs: Prefs
+        private set
+    lateinit var library: LibraryStore
         private set
     lateinit var history: HistoryDb
         private set
@@ -25,6 +28,7 @@ class App : Application() {
         history = HistoryDb(this)
         engine = TorrentEngine(this, prefs, history)
         server = StreamServer(engine)
+        library = LibraryStore(this, prefs)
         EngineService.createChannel(this)
         Trackers.refreshIfStale(this)
     }

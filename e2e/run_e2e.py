@@ -1,0 +1,427 @@
+"""End-to-end test: the real app on an emulator, driven through its screens, against fake_services.
+
+    python3 e2e/run_e2e.py            the library, playback, Keep and offline play (debug build)
+    python3 e2e/run_e2e.py upgrade    installs the last published APK, then updates it to the new one
+"""
+import re
+import subprocess
+import sys
+import time
+import traceback
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import fake_services as fake
+
+APP = "com.gahmed.seedstream"
+MAIN = f"{APP}/.ui.MainActivity"
+DEBUG_APK = "app/build/outputs/apk/debug/app-debug.apk"
+
+out = Path("e2e-out")
+out.mkdir(exist_ok=True)
+results = []
+size = (1080, 2340)
+
+
+def adb(*args, check=True, binary=False, timeout=120):
+    done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
+    if check and done.returncode != 0:
+        raise RuntimeError(f"adb {args} failed: {done.stdout!r} {done.stderr!r}")
+    return done.stdout if binary else done.stdout.decode("utf-8", "replace")
+
+
+def screenshot(name):
+    (out / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True, check=False))
+
+
+# -------------------------------------------------------------------- reading and using the screen
+
+def nodes():
+    for _ in range(4):
+        adb("shell", "rm", "-f", "/sdcard/ui.xml", check=False)
+        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml", check=False)
+        raw = adb("exec-out", "cat", "/sdcard/ui.xml", check=False)
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            time.sleep(1)
+            continue
+        found = []
+        for node in root.iter("node"):
+            box = list(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+            if len(box) == 4 and box[2] > box[0] and box[3] > box[1]:
+                found.append((node.get("text", ""), node.get("content-desc", ""), box, node.get("class", "")))
+        return found
+    return []
+
+
+def on_screen():
+    return [text or desc for text, desc, _, _ in nodes() if text or desc]
+
+
+def find(wanted, exact=True, last=False):
+    wanted = wanted.lower()
+    matches = []
+    for text, desc, box, kind in nodes():
+        for value in (text.lower(), desc.lower()):
+            if value and (value == wanted if exact else wanted in value):
+                matches.append(box)
+                break
+    return (matches[-1] if last else matches[0]) if matches else None
+
+
+def swipe(up=True):
+    x = size[0] // 2
+    top, bottom = int(size[1] * 0.35), int(size[1] * 0.72)
+    start, end = (bottom, top) if up else (top, bottom)
+    adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "450")
+    time.sleep(1)
+
+
+def wait_for(wanted, seconds=20, exact=True, scroll=False, last=False):
+    until = time.time() + seconds
+    swipes = 0
+    while time.time() < until:
+        box = find(wanted, exact, last)
+        if box:
+            return box
+        if scroll and swipes < 12:
+            swipe(up=swipes < 6)
+            swipes += 1
+        else:
+            time.sleep(1)
+    return None
+
+
+def tap(wanted, seconds=20, exact=True, scroll=False, last=False):
+    box = wait_for(wanted, seconds, exact, scroll, last)
+    if not box:
+        raise RuntimeError(f"couldn't find {wanted!r}; on screen: {on_screen()}")
+    adb("shell", "input", "tap", str((box[0] + box[2]) // 2), str((box[1] + box[3]) // 2))
+    time.sleep(1.5)
+
+
+def type_text(text):
+    adb("shell", f"input text '{text}'")
+    time.sleep(1)
+
+
+def back():
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(2)
+
+
+def top_activity():
+    dump = adb("shell", "dumpsys", "activity", "activities", check=False)
+    found = re.search(r"(?:topResumedActivity|mResumedActivity|ResumedActivity)[:=].*?/([\w.]+)", dump)
+    return found.group(1) if found else ""
+
+
+def wait_activity(name, seconds=20):
+    until = time.time() + seconds
+    while time.time() < until:
+        if name in top_activity():
+            return True
+        time.sleep(1)
+    return False
+
+
+def to_home():
+    for _ in range(4):
+        if "MainActivity" in top_activity():
+            break
+        back()
+    else:
+        adb("shell", "am", "start", "-n", MAIN)
+        time.sleep(3)
+    tap("Home tab")
+
+
+def open_series():
+    to_home()
+    tap("Series tab")
+    tap("Harbour Lights", last=True)
+    if not wait_activity("TitleActivity"):
+        raise RuntimeError("the series page didn't open")
+
+
+def until(condition, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if condition():
+            return True
+        time.sleep(1)
+    return bool(condition())
+
+
+def crashes():
+    log = adb("logcat", "-d", "-b", "crash", check=False)
+    return log.strip() if APP in log else ""
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok)))
+    print(f"{'PASS' if ok else 'FAIL'}  {name}  {detail}", flush=True)
+    if not ok:
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower())
+        screenshot(f"fail-{slug}")
+        try:
+            print(f"      on screen: {on_screen()}", flush=True)
+        except Exception:
+            pass
+        crash = crashes()
+        if crash:
+            print(f"      crash:\n{crash[-4000:]}", flush=True)
+
+
+def inside_screen(name):
+    """Nothing drawn off the side of the screen, and the tabs all fit."""
+    tabs = [find(f"{tab} tab") for tab in ("Home", "Series", "Films", "My stuff")]
+    ok = all(tabs) and all(box[0] >= 0 and box[2] <= size[0] for box in tabs)
+    check(f"{name}: all four tabs fit on screen", ok, tabs)
+
+
+# -------------------------------------------------------------------- the steps
+
+def connect(services):
+    adb("shell", "am", "start", "-n", MAIN)
+    check("a new install offers to connect TorBox", wait_for("Connect TorBox", 60))
+    screenshot("01-welcome")
+    tap("Connect TorBox")
+    tap("Paste your TorBox API key")
+    type_text(fake.TEST_KEY)
+    tap("Save & test", scroll=True)
+    check("the key connects", wait_for("Connected to TorBox", 30, exact=False))
+    screenshot("02-settings")
+    to_home()
+
+
+def library(services):
+    check("home shows the series from TorBox", wait_for("Harbour Lights", 45))
+    check("artwork is fetched", until(lambda: services.seen("image", "backdrop.jpg"), 40))
+    time.sleep(4)
+    screenshot("03-home")
+    inside_screen("home")
+    check("only series names go to TVmaze, not films", "Paper Boats" not in " ".join(map(str, services.seen("search"))))
+
+    tap("Films tab")
+    check("films have their own tab", wait_for("Paper Boats 2024", 15))
+    screenshot("04-films")
+
+    open_series()
+    time.sleep(3)
+    screenshot("05-series")
+    check("series page: seasons", find("Season 1") and find("Season 2"))
+    check("series page: episode names", wait_for("1. The Tide", scroll=True))
+    check("series page: unsaved episodes are listed too", wait_for("3. Signal Fire", scroll=True))
+    check("series page: says what isn't saved", wait_for("Not in your library", exact=False, scroll=True))
+    screenshot("06-episodes")
+    check("episode pictures are fetched", services.seen("image", "still.jpg"))
+    tap("Season 2", scroll=True)
+    check("season 2 comes from another torrent", wait_for("1. Return", scroll=True))
+    screenshot("07-season2")
+
+
+def add_episode(services):
+    to_home()
+    tap("Add to library")
+    tap("Paste a magnet link")
+    type_text(f"magnet:?xt=urn:btih:{fake.HASH_EPISODE3}")
+    tap("Save")
+    check("adding saves to TorBox", until(lambda: fake.HASH_EPISODE3 in services.created, 25))
+    check("adding opens the series page", wait_activity("TitleActivity", 30))
+    check("what's added is saved permanently", until(lambda: fake.HASH_EPISODE3 in services.airlocked, 25))
+    check("nothing else was changed on the account", services.airlocked == [fake.HASH_EPISODE3], services.airlocked)
+    check("the new episode is counted", wait_for("4 of 5 episodes saved", 20, exact=False, scroll=True))
+
+
+def binge(services):
+    open_series()
+    tap("Play S1 E1", scroll=True)
+    check("the player opens", wait_activity("PlayerActivity"))
+    check("episode 1 streams from the cloud", until(lambda: services.seen("cdn", "ep1.mp4"), 30))
+    time.sleep(8)
+    screenshot("08-player")
+    check("the player doesn't crash", not crashes())
+    check("next plays by itself", until(lambda: services.seen("cdn", "ep2.mp4"), 90))
+    check("the episode's subtitles load", until(lambda: services.seen("cdn", "ep2.srt"), 30))
+    time.sleep(6)
+    screenshot("09-subtitled-episode")
+    check("next crosses into another torrent", until(lambda: services.seen("cdn", "ep3.mp4"), 90))
+    check("next crosses into the next season", until(lambda: services.seen("cdn", "ep4.mp4"), 90))
+    check("the last episode closes the player", until(lambda: "PlayerActivity" not in top_activity(), 90))
+    open_series()
+    check("watched episodes are ticked", wait_for("✓ Watched", exact=False, scroll=True))
+    screenshot("10-watched")
+
+
+def resume(services):
+    to_home()
+    tap("Films tab")
+    tap("Paper Boats 2024", last=True)
+    services.drop_film_once = True
+    tap("Play", scroll=True)
+    check("the film plays", wait_activity("PlayerActivity"))
+    check("a dropped link is replaced", until(lambda: len(services.seen("link", "film.mp4")) >= 2, 95))
+    time.sleep(8)
+    check("a dropped link doesn't end the film", "PlayerActivity" in top_activity())
+    back()
+    to_home()
+    card = wait_for("Continue Paper Boats 2024", 20, scroll=True)
+    check("the film is in Continue watching", card)
+    screenshot("11-continue")
+    left = re.search(r"(\d+)(s|m) left", " ".join(on_screen()))
+    check("it remembers how far you got", left, left and left.group(0))
+    if not card:
+        return
+    tap("Continue Paper Boats 2024", scroll=True)
+    check("Continue opens the player", wait_activity("PlayerActivity"))
+    time.sleep(9)
+    back()
+    to_home()
+    # Had it started again from the beginning, 9 seconds in wouldn't count as "continue watching".
+    check("Continue resumes rather than restarting", wait_for("Continue Paper Boats 2024", 20, scroll=True))
+    tap("My stuff tab")
+    check("time watched is counted", wait_for("Watched ", exact=False, scroll=True))
+    screenshot("12-my-stuff")
+
+
+def fetching(services):
+    to_home()
+    tap("Add to library")
+    tap("Paste a magnet link")
+    type_text(f"magnet:?xt=urn:btih:{fake.HASH_SLOW}")
+    tap("Save")
+    check("shows TorBox fetching", wait_for("TorBox is fetching it", 25, exact=False))
+    screenshot("13-fetching")
+    tap("Back to library")
+    check("home shows what's being fetched", wait_for("TorBox is fetching", 20, scroll=True))
+    check("nothing is made permanent before it's ready", fake.HASH_SLOW not in services.airlocked)
+    services.finish_slow()
+    check("it becomes permanent once ready", until(lambda: fake.HASH_SLOW in services.airlocked, 60))
+    tap("Series tab")
+    check("it appears as a series once ready", wait_for("Night Garden", 30))
+    screenshot("14-series-grid")
+
+
+def save_old_series(services):
+    open_series()
+    tap("Save permanently", scroll=True)
+    tap("Save")
+    wanted = {fake.HASH_SEASON1, fake.HASH_SEASON2}
+    check("a whole series can be saved permanently", until(lambda: wanted <= set(services.airlocked), 25))
+    check("and says so", wait_for("Saved permanently in TorBox", 20, scroll=True))
+    screenshot("15-saved")
+
+
+def keep_offline(services):
+    open_series()
+    tap("Season 1", scroll=True)
+    tap("Keep: The Tide", scroll=True)
+    check("Keep downloads from the cloud", until(lambda: len(services.seen("link", "ep1.mp4")) >= 2, 40))
+    check("Keep finishes and shows On phone", wait_for("On phone", 100, exact=False))
+    screenshot("16-kept")
+
+    adb("shell", "svc", "wifi", "disable")
+    adb("shell", "svc", "data", "disable")
+    time.sleep(6)
+    streamed = len(services.seen("cdn", "ep1.mp4"))
+    tap("1. The Tide", scroll=True)
+    check("a kept episode opens with no internet", wait_activity("PlayerActivity"))
+    time.sleep(6)
+    screenshot("17-offline")
+    check("it plays from the phone", len(services.seen("cdn", "ep1.mp4")) == streamed and not crashes())
+    back()
+    to_home()
+    check("the library still shows with no internet", wait_for("Harbour Lights", 20))
+    screenshot("18-offline-home")
+
+
+STEPS = [connect, library, add_episode, binge, resume, fetching, save_old_series, keep_offline]
+
+
+# -------------------------------------------------------------------- running
+
+def wait_booted():
+    global size
+    adb("wait-for-device", timeout=300)
+    for _ in range(180):
+        if adb("shell", "getprop", "sys.boot_completed", check=False).strip() == "1":
+            time.sleep(10)
+            break
+        time.sleep(2)
+    else:
+        raise RuntimeError("the emulator didn't finish booting")
+    adb("shell", "wm", "dismiss-keyguard", check=False)
+    for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        adb("shell", "settings", "put", "global", setting, "0")
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1", check=False)
+    adb("shell", "svc", "power", "stayon", "true", check=False)
+    adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed", check=False)
+    # The emulator's network can count as metered, and Wi-Fi only (on by default) would block everything.
+    adb("shell", "cmd", "netpolicy", "set", "metered-network", "AndroidWifi", "false", check=False)
+    adb("shell", "svc", "data", "disable", check=False)
+    adb("logcat", "-G", "8M", check=False)
+    w, h = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1]
+    size = (int(w), int(h))
+
+
+def allow_notifications():
+    if int(adb("shell", "getprop", "ro.build.version.sdk").strip()) >= 33:
+        adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS", check=False)
+
+
+def upgrade():
+    """The APK people really install, over the one they already have."""
+    adb("uninstall", APP, check=False)
+    adb("install", "previous/Seed-Stream.apk", timeout=240)
+    allow_notifications()
+    adb("shell", "am", "start", "-n", MAIN)
+    check("the published app starts", wait_activity("MainActivity", 90))
+    time.sleep(8)
+    adb("logcat", "-b", "crash", "-c", check=False)
+    adb("install", "-r", "release/Seed-Stream.apk", timeout=240)
+    check("the update installs over it", True)
+    adb("shell", "am", "start", "-n", MAIN)
+    check("the update starts", wait_for("Connect TorBox", 90))
+    check("the update doesn't crash", not crashes())
+    screenshot("upgrade")
+
+
+def scenario():
+    services = fake.start("e2e-media")
+    adb("uninstall", APP, check=False)
+    adb("install", DEBUG_APK, timeout=240)
+    allow_notifications()
+    adb("logcat", "-b", "crash", "-c", check=False)
+    for step in STEPS:
+        try:
+            step(services)
+        except Exception as e:
+            check(f"step {step.__name__}", False, e)
+            traceback.print_exc()
+            if step is connect:
+                break
+    check("no crashes", not crashes())
+    check("nothing was deleted from the account", not services.seen("delete"))
+    print("service calls:", {w: len(services.seen(w)) for w in ("mylist", "link", "cdn", "image", "search")})
+
+
+def main():
+    wait_booted()
+    try:
+        if sys.argv[1:] == ["upgrade"]:
+            upgrade()
+        else:
+            scenario()
+    finally:
+        (out / "logcat.txt").write_text(adb("logcat", "-d", "-v", "time", check=False)[-2_000_000:], encoding="utf-8")
+    failed = [name for name, ok in results if not ok]
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    for name in failed:
+        print("  failed:", name)
+    sys.exit(1 if failed or not results else 0)
+
+
+if __name__ == "__main__":
+    main()
