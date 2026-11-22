@@ -107,12 +107,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 30 can also run the arm64 release APK (it translates ARM); 36 is a current Android.
+        # 30 can also run the arm64 release APK (it translates ARM); 35 and 36 are current Androids.
+        # On 35 and 36, swiftshader_indirect segfaults the emulator itself (exit 139) when a series
+        # page opens, and lavapipe is too slow to type into: those two need swangle_indirect.
         include:
           - { api: 30, gpu: swiftshader_indirect }
-          - { api: 35, gpu: swiftshader_indirect }
-          - { api: 36, gpu: swiftshader_indirect }
-          - { api: 36, gpu: lavapipe }
+          - { api: 35, gpu: swangle_indirect }
           - { api: 36, gpu: swangle_indirect }
 
     steps:

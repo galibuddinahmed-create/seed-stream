@@ -84,8 +84,10 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
   library videos). It has Seed Stream's own name and blue; don't copy Netflix's branding.
 
 ## Testing
-- `e2e/run_e2e.py` drives a debug build (`-PtestServer=...`, see `Endpoints`) on API 30 and 36
-  against `e2e/fake_services.py`; API 30 also tests updating the published APK. `publish` needs both.
+- `e2e/run_e2e.py` drives a debug build (`-PtestServer=...`, see `Endpoints`) on API 30, 35 and 36
+  against `e2e/fake_services.py`; API 30 also tests updating the published APK. `publish` needs all.
+- If an emulator "freezes", look for `EMULATOR EXITED with 139` first: that's the emulator's GPU
+  crashing (swiftshader on 35/36), not the app. Keep 35 and 36 on `swangle_indirect`.
 - Screen text and content descriptions are the test's handles: update the test when changing them.
 
 ## Data
