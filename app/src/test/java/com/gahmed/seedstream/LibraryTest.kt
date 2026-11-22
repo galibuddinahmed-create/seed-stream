@@ -76,6 +76,9 @@ class EpisodeParserTest {
         check("1923|1|1-1", parse("1923.S01E01.mkv"))
         check("Open Series|1|1-1", parse("www.example.org - Open Series S01E01.mkv"))
         check("Open Series 2010|1|1-1", parse("Open Series (2010) S01E01.mkv"))
+        // A year after the word "Series" or "Season" isn't a season number
+        check("Open Series 2010|1|1-1", parse("Open.Series.2010.S01E01.mkv"))
+        check("Open Series 2010|2|3-3", parse("Season 2/03.mkv", "Open Series 2010 Season 2", several = true))
     }
 
     @Test

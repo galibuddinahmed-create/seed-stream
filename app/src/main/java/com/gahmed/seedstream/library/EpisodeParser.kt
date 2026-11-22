@@ -53,7 +53,7 @@ object EpisodeParser {
     // Android's regex engine, unlike desktop Java's, rejects a bare } or ]: always escape them.
     /** Where a folder or torrent name stops being the show's name. */
     private val nameEnds = Regex(
-        "(?<![\\p{L}\\d])(?:seasons? *\\d|s\\d{1,2}(?:e\\d{1,3})?(?![\\p{L}\\d])|series *\\d|" +
+        "(?<![\\p{L}\\d])(?:seasons? *\\d{1,2}(?!\\d)|s\\d{1,2}(?:e\\d{1,3})?(?![\\p{L}\\d])|series *\\d{1,2}(?!\\d)|" +
             "(?:the )?complete (?:series|seasons?|collection|pack)|complete *$)",
         i,
     )
