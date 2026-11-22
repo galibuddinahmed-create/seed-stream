@@ -131,8 +131,10 @@ jobs:
       - name: Build the test app
         run: gradle --no-daemon --stacktrace :app:assembleDebug -PtestServer=http://10.0.2.2:8765
 
-      - name: Give the emulator the memory
+      # A throwaway GitHub machine: Android 36's emulator needs more than the 7 GB it has spare.
+      - name: Give the emulator room and memory
         run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift
           gradle --stop || true
           pkill -f KotlinCompileDaemon || true
           free -m
@@ -154,9 +156,7 @@ jobs:
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n test -k "$IMAGE" -d pixel_5
-          echo "disk.dataPartition.size=4G" >> "$ANDROID_AVD_HOME/test.avd/config.ini"
-          sed -i 's/^disk.dataPartition.size *=.*/disk.dataPartition.size=4G/' "$ANDROID_AVD_HOME/test.avd/config.ini"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd test -partition-size 4096 -no-window -no-audio -no-boot-anim -no-snapshot \
+          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 
       - name: Get the new APK

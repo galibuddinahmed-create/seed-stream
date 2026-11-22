@@ -240,6 +240,44 @@ def check(name, ok, detail=""):
         diagnose()
 
 
+def pixels():
+    """What's really drawn, as RGB bytes: the view tree can't show a blank picture or a covered bar."""
+    png = adb("exec-out", "screencap", "-p", binary=True, check=False)
+    done = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-f", "image2pipe", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+        input=png, capture_output=True, timeout=60,
+    )
+    return done.stdout if len(done.stdout) == size[0] * size[1] * 3 else b""
+
+
+def artwork_drawn(name):
+    """The test backdrop fades into orange; the placeholder colours (teal to plum) never are."""
+    raw, orange, looked = pixels(), 0, 0
+    if raw:
+        for y in range(0, int(size[1] * 0.38), 6):
+            for x in range(0, size[0], 6):
+                at = (y * size[0] + x) * 3
+                r, g, b = raw[at], raw[at + 1], raw[at + 2]
+                looked += 1
+                orange += r > 80 and r > b + 15 and g > 40
+    check(f"{name}: the wallpaper is really drawn", looked and orange > looked * 0.02, f"({orange} of {looked} samples)")
+
+
+def tab_bar_drawn():
+    """The selected tab's blue icon AND its label, clear of the navigation bar."""
+    raw, rows = pixels(), []
+    if raw:
+        for y in range(int(size[1] * 0.80), size[1]):
+            for x in range(0, size[0] // 4, 2):
+                at = (y * size[0] + x) * 3
+                r, g, b = raw[at], raw[at + 1], raw[at + 2]
+                if abs(r - 0x4C) < 24 and abs(g - 0x8D) < 24 and abs(b - 0xFF) < 24:
+                    rows.append(y)
+                    break
+    tall = max(rows) - min(rows) if rows else 0
+    check("tab bar: icon and label are both visible", tall >= 80, f"({tall} px)")
+
+
 def inside_screen(name):
     """Nothing drawn off the side of the screen, and the tabs all fit."""
     tabs = [find(f"{tab} tab") for tab in ("Home", "Series", "Films", "My stuff")]
@@ -268,6 +306,8 @@ def library(services):
     time.sleep(4)
     screenshot("03-home")
     inside_screen("home")
+    artwork_drawn("home")
+    tab_bar_drawn()
     still_when_idle("home")
     check("only series names go to TVmaze, not films", "Paper Boats" not in " ".join(map(str, services.seen("search"))))
 
@@ -278,6 +318,7 @@ def library(services):
     open_series()
     time.sleep(3)
     screenshot("05-series")
+    artwork_drawn("series page")
     still_when_idle("series page")
     check("series page: seasons", find("Season 1") and find("Season 2"))
     check("series page: episode names", wait_for("1. The Tide", scroll=True))
@@ -362,7 +403,13 @@ def fetching(services):
     check("shows TorBox fetching", wait_for("TorBox is fetching it", 25, exact=False))
     screenshot("13-fetching")
     tap("Stream from peers")
-    check("streaming from peers is still there", wait_for("Finding the torrent", 30, exact=False))
+    # That screen has a spinner, so uiautomator can't read it: ask Android what's running instead.
+    engine_running = until(
+        lambda: "EngineService" in adb("shell", "dumpsys", "activity", "services", APP, check=False), 40,
+    )
+    check("streaming from peers is still there", engine_running and "FilesActivity" in top_activity())
+    time.sleep(6)
+    screenshot("13b-peers")
     check("the torrent engine doesn't crash", not crashes())
     back()
     to_home()
