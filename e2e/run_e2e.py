@@ -106,6 +106,23 @@ def type_text(text):
     time.sleep(1)
 
 
+def enter(hint, text):
+    """Types into a box and makes sure all of it arrived: a fresh keyboard can drop characters."""
+    tap(hint)
+    for attempt in range(3):
+        time.sleep(2)
+        type_text(text)
+        fields = [(value, box) for value, _, box, kind in nodes() if kind.endswith("EditText")]
+        if any(value == text for value, _ in fields):
+            return
+        print(f"      typing attempt {attempt + 1} got {[value for value, _ in fields]}; retrying", flush=True)
+        if fields:
+            _, box = fields[0]
+            adb("shell", "input", "tap", str(box[2] - 12), str((box[1] + box[3]) // 2))
+        adb("shell", "input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * (len(text) + 8))
+    raise RuntimeError("couldn't type into the box")
+
+
 def back():
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     time.sleep(2)
@@ -225,8 +242,7 @@ def library(services):
 def add_episode(services):
     to_home()
     tap("Add to library")
-    tap("Paste a magnet link")
-    type_text(f"magnet:?xt=urn:btih:{fake.HASH_EPISODE3}")
+    enter("Paste a magnet link", f"magnet:?xt=urn:btih:{fake.HASH_EPISODE3}")
     tap("Save")
     check("adding saves to TorBox", until(lambda: fake.HASH_EPISODE3 in services.created, 25))
     check("adding opens the series page", wait_activity("TitleActivity", 30))
@@ -289,11 +305,21 @@ def resume(services):
 def fetching(services):
     to_home()
     tap("Add to library")
-    tap("Paste a magnet link")
-    type_text(f"magnet:?xt=urn:btih:{fake.HASH_SLOW}")
+    link = f"magnet:?xt=urn:btih:{fake.HASH_SLOW}"
+    enter("Paste a magnet link", link)
     tap("Save")
     check("shows TorBox fetching", wait_for("TorBox is fetching it", 25, exact=False))
     screenshot("13-fetching")
+    tap("Stream from peers")
+    check("streaming from peers is still there", wait_for("Finding the torrent", 30, exact=False))
+    check("the torrent engine doesn't crash", not crashes())
+    back()
+    to_home()
+    tap("Add to library")
+    enter("Paste a magnet link", link)
+    tap("Save")
+    check("adding twice finds the first one", wait_for("TorBox is fetching it", 25, exact=False))
+    check("adding twice doesn't use up a second download", services.created.count(fake.HASH_SLOW) == 1)
     tap("Back to library")
     check("home shows what's being fetched", wait_for("TorBox is fetching", 20, scroll=True))
     check("nothing is made permanent before it's ready", fake.HASH_SLOW not in services.airlocked)
@@ -302,6 +328,20 @@ def fetching(services):
     tap("Series tab")
     check("it appears as a series once ready", wait_for("Night Garden", 30))
     screenshot("14-series-grid")
+
+
+def outside_link(services):
+    to_home()
+    before = list(services.created)
+    outside = "f" * 40
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"magnet:?xt=urn:btih:{outside}", APP)
+    check("a link from outside asks first", wait_for("Save to your library?", 20))
+    check("and saves nothing until you agree", services.created == before)
+    tap("Cancel")
+    tap("My stuff tab")
+    back()
+    check("Back goes to Home from another tab",
+          "MainActivity" in top_activity() and wait_for("Continue watching", 15, scroll=True))
 
 
 def save_old_series(services):
@@ -333,11 +373,12 @@ def keep_offline(services):
     check("it plays from the phone", len(services.seen("cdn", "ep1.mp4")) == streamed and not crashes())
     back()
     to_home()
-    check("the library still shows with no internet", wait_for("Harbour Lights", 20))
+    tap("Series tab")
+    check("the library still shows with no internet", wait_for("Harbour Lights", 20, scroll=True))
     screenshot("18-offline-home")
 
 
-STEPS = [connect, library, add_episode, binge, resume, fetching, save_old_series, keep_offline]
+STEPS = [connect, library, add_episode, binge, resume, fetching, outside_link, save_old_series, keep_offline]
 
 
 # -------------------------------------------------------------------- running

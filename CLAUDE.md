@@ -1,8 +1,8 @@
 # Seed Stream: notes for Claude
 
-Android torrent-streaming app (Kotlin, plain platform `Activity`s, UI built in code, no Compose or
+Android TorBox library and streaming app, with peer streaming as the fallback (Kotlin, plain platform `Activity`s, UI built in code, no Compose or
 AndroidX UI). The owner can't build locally: **edit → commit → push → watch the GitHub Actions
-build**. The APK is published at `releases/latest/download/Seed-Stream.apk`. It's signed with the
+build**. Work on a branch: every push runs the tests, and only `main` publishes. The APK is published at `releases/latest/download/Seed-Stream.apk`. It's signed with the
 shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
 
 ## Libraries
@@ -12,7 +12,7 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
 - `org.videolan.android:libvlc-all` 3.7.x.
   - Setters that return a value (`setTime`, `setSpuTrack`, `setSpuDelay`, `setAudioTrack`) aren't
     Kotlin properties, so call them as methods.
-- Only `arm64-v8a` is packaged; `isMinifyEnabled = false` because of JNI.
+- Release packages only `arm64-v8a` (debug adds x86_64 for the emulator); `isMinifyEnabled = false` because of JNI.
 
 ## How streaming works
 - `engine/TorrentEngine`:
@@ -47,26 +47,46 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
 - **Ready** means `download_finished && download_present` (never use `download_state`).
 - `requestdl` takes the key as a `token` query param. Playback uses the temporary CDN link;
   DownloadManager Keep uses the `redirect=true` permalink. **Never log the key or links.**
-- `ui/FilesActivity`:
-  - `prefs.cloudReady` → `startCloud()`: `findByHash` (reuse, no download used up) →
-    `isCached` → `create(add_only_if_cached)`;
-  - otherwise "Stream from peers now" / "Fetch it in the cloud" (polls `mylist?id` every 15 s);
-  - the peer path (`startPeers`) holds the engine key only when it's used.
+- `ui/FilesActivity` saves to the account (`findByHash`, else `create`), tells `LibraryStore.added`, then
+  opens the title's page. While fetching it offers peers. Links from outside the app are confirmed
+  first in `MainActivity.openFromOutside` (any web page can send a magnet, and saving costs quota).
 - `ui/PlayerActivity` cloud mode (`EXTRA_URL`): no engine. `loadCloudExtras()` fetches the file
   list once, for subtitle links (`addSlave` with https URLs) and Next.
 - **History rows:**
   - one row per video; cloud-only rows use `HistoryDb.CLOUD_INDEX_BASE` (1,000,000) + TorBox
     file id;
-  - `findByFile(name, size)` reuses a row made by either path;
+  - `findByFile(path, size)` reuses a row made by either path;
   - peer playback calls `resolveEngineIndex` to move a cloud row to libtorrent's index;
-  - the engine's kept-file logic skips cloud indices.
+  - the engine's kept-file logic uses `peerKeptUnfinished`: no cloud indices, and nothing the download
+    manager is fetching (two writers on one file otherwise).
 - `cloud/CloudDownloads`:
   - Keep goes to `getExternalFilesDir()/Torrents/<hash>/<row filePath>` (the same place as peer
     downloads), so local playback just works;
   - download ids live in the `cloud_downloads` table (DB v2);
-  - `reconcile()` runs in `MainActivity.onResume`.
+  - `reconcile()` runs every 10 s while Home or a title page is showing;
+  - use `setDestinationUri` (the `InExternalFilesDir` setter breaks on # ? %).
 - User choice: TorBox only (not Real-Debrid/AllDebrid/Premiumize). The user pastes their own key
   in Settings.
+
+## Library (added 2026-11-22)
+- `library/EpisodeParser` + `LibraryModel` (pure, unit-tested): account items become titles (series,
+  film or collection), seasons, episodes and watch order (`upNext`, `after` work across torrents).
+- `library/LibraryStore`: the account is the source of truth, cached in `filesDir/library`.
+  - `mylist` is cached 10 min by TorBox, so it always sends `bypass_cache`, throttled to every
+    2 min (25 s while fetching);
+  - AirLock = `PUT /torrents/edittorrent {torrent_id, airlocked:true}`. Only for torrents added
+    through the app (setting) or on "Save permanently". **Never delete or un-AirLock.**
+  - "finished but not present" with `active` = moving into storage, not expired.
+- `library/TvMaze`: exact-name matches only (wrong artwork is worse than none), manual fix on the
+  title page, credit link required (CC BY-SA). Films have no automatic artwork.
+- **Android's ICU regex rejects bare `}` and `]`**, which the JVM unit tests accept: escape them.
+- UI: `MainActivity` + `HomePages` (tabs), `TitleActivity`, `Playback` (the one way to play or keep
+  library videos). It has Seed Stream's own name and blue; don't copy Netflix's branding.
+
+## Testing
+- `e2e/run_e2e.py` drives a debug build (`-PtestServer=...`, see `Endpoints`) on API 30 and 36
+  against `e2e/fake_services.py`; API 30 also tests updating the published APK. `publish` needs both.
+- Screen text and content descriptions are the test's handles: update the test when changing them.
 
 ## Data
 - `data/HistoryDb` (SQLite):
@@ -80,11 +100,11 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
   its length matches.
 
 ## Decisions (user)
+- 2026-11-22: the app is the user's own TorBox library (poster rows, series pages, saved in AirLock).
 - Android phone only. Extras chosen: subtitles and keep for offline (not casting, not PiP).
 - No built-in search of torrent sites: it plays links the user provides.
 
 ## Not yet verified on a phone
-Everything runtime: time to first frame, seeking, subtitles, kept downloads in the background,
-Wi-Fi-only pausing, and the whole TorBox flow (it needs the user's account). Unit tests cover
-only the pure logic (`PieceMath`, `RangeHeader`, `WatchRules`, `MediaFiles`, TorBox response
-parsing, `CloudFiles`).
+The emulator test uses stand-in services. A real TorBox account (real response fields, AirLock,
+plan limits), a Xiaomi phone (MIUI downloads and battery limits), hardware decoding of HEVC/4K
+and peer streaming are untested.

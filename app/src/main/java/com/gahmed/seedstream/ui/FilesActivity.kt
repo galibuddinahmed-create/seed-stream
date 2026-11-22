@@ -72,7 +72,8 @@ class FilesActivity : Activity() {
         key = try {
             engine.keyOf(source)
         } catch (e: Exception) {
-            showProblem("This link doesn't look right: ${e.message ?: "unknown problem"}")
+            showProblem("This link doesn't work. It may have been cut short when copying: copy the whole link and try again.")
+            setActions(primaryButton("Back") { finish() })
             return
         }
         if (app.prefs.cloudReady) startCloud() else startPeers()

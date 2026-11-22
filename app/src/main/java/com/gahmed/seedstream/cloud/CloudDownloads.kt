@@ -29,7 +29,11 @@ object CloudDownloads {
         return try {
             // A half-finished copy would make the download manager save under another name.
             val target = File(app.engine.saveDir(entry.key), path)
-            if (target.exists()) target.delete()
+            if (target.exists()) {
+                target.delete()
+                // Peer streaming's saved progress would claim pieces that are no longer on disk.
+                app.engine.forgetResume(entry.key)
+            }
             target.parentFile?.mkdirs()
             app.history.cloudDownloadFor(entry.key, entry.fileIndex)?.let {
                 dm.remove(it)

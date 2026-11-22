@@ -147,7 +147,9 @@ jobs:
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n test -k "$IMAGE" -d pixel_5
-          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
+          echo "disk.dataPartition.size=4G" >> "$ANDROID_AVD_HOME/test.avd/config.ini"
+          sed -i 's/^disk.dataPartition.size *=.*/disk.dataPartition.size=4G/' "$ANDROID_AVD_HOME/test.avd/config.ini"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd test -partition-size 4096 -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 
       - name: Get the new APK
