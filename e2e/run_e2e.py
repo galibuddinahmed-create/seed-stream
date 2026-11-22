@@ -190,6 +190,23 @@ def crashes():
 diagnosed = 0
 
 
+def device_alive():
+    return adb("get-state", check=False, timeout=15).strip() == "device"
+
+
+def last_words(path):
+    """When the emulator dies: the end of the device log, and why the test machine thinks it died."""
+    print("      ---- the emulator stopped; end of the device log", flush=True)
+    noise = re.compile(r"AndroidRuntime: (Using default|Leaving lock|>>>>|Calling main|Shutting down)")
+    lines = [x for x in path.read_text(encoding="utf-8", errors="replace").splitlines() if not noise.search(x)]
+    for line in lines[-70:]:
+        print("      last: " + line[:330], flush=True)
+    done = subprocess.run(["sudo", "dmesg"], capture_output=True, text=True, errors="replace")
+    telling = re.compile(r"oom|killed process|segfault|trap |qemu|emulator", re.I)
+    for line in [x for x in done.stdout.splitlines() if telling.search(x)][-12:]:
+        print("      kernel: " + line[:330], flush=True)
+
+
 def diagnose():
     """What the device and the test machine were doing: printed, so the log alone explains a failure."""
     global diagnosed
@@ -260,7 +277,12 @@ def artwork_drawn(name):
                 r, g, b = raw[at], raw[at + 1], raw[at + 2]
                 looked += 1
                 orange += r > 80 and r > b + 15 and g > 40
-    check(f"{name}: the wallpaper is really drawn", looked and orange > looked * 0.02, f"({orange} of {looked} samples)")
+    middle = ""
+    if raw:
+        at = (int(size[1] * 0.16) * size[0] + size[0] // 2) * 3
+        middle = f"; middle colour {tuple(raw[at:at + 3])}"
+    check(f"{name}: the wallpaper is really drawn", looked and orange > looked * 0.02,
+          f"({orange} of {looked} samples{middle})")
 
 
 def tab_bar_drawn():
@@ -537,6 +559,9 @@ def scenario():
     allow_notifications()
     adb("logcat", "-b", "crash", "-c", check=False)
     for step in STEPS:
+        if not device_alive():
+            check("the emulator kept running", False, f"(gone before {step.__name__})")
+            break
         try:
             step(services)
         except Exception as e:
@@ -551,13 +576,20 @@ def scenario():
 
 def main():
     wait_booted()
+    log_path = out / f"logcat-{'upgrade' if sys.argv[1:] else 'library'}.txt"
+    log_file = log_path.open("wb")
+    follower = subprocess.Popen(["adb", "logcat", "-v", "brief"], stdout=log_file, stderr=subprocess.DEVNULL)
     try:
         if sys.argv[1:] == ["upgrade"]:
             upgrade()
         else:
             scenario()
     finally:
-        (out / "logcat.txt").write_text(adb("logcat", "-d", "-v", "time", check=False)[-2_000_000:], encoding="utf-8")
+        follower.kill()
+        follower.wait()
+        log_file.close()
+        if not device_alive():
+            last_words(log_path)
     failed = [name for name, ok in results if not ok]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     for name in failed:

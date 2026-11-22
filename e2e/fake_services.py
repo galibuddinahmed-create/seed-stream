@@ -117,11 +117,14 @@ def make_media(folder):
     (folder / "ep2.srt").write_text("1\n00:00:01,000 --> 00:00:20,000\nA test subtitle\n", encoding="utf-8")
 
     def picture(name, size, first, second):
-        ffmpeg("-f", "lavfi", "-i", f"gradients=size={size}:c0={first}:c1={second}:duration=1",
+        width, height = size.split("x")
+        # Fixed end points: by default ffmpeg picks random ones, so each run got a different picture.
+        ffmpeg("-f", "lavfi", "-i",
+               f"gradients=size={size}:c0={first}:c1={second}:x0=0:y0=0:x1={int(width) - 1}:y1={int(height) - 1}:duration=1",
                "-frames:v", "1", str(folder / name))
 
     picture("poster.jpg", "680x1000", "0x1f6f8b", "0xe9c46a")
-    picture("backdrop.jpg", "1920x1080", "0x123047", "0xd98e5f")
+    picture("backdrop.jpg", "1920x1080", "0xc8641e", "0xf0b060")  # orange all over: no placeholder is
     picture("still.jpg", "480x270", "0x3a7d7c", "0xf2b880")
 
 

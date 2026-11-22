@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.util.LruCache
 import android.widget.ImageView
 import com.gahmed.seedstream.Endpoints
@@ -29,6 +30,8 @@ object Artwork {
 
     private const val MAX_DOWNLOAD = 15 * 1024 * 1024
     private const val STORED_SIDE = 1280
+    private const val STORED_LONGEST = 1600
+    private const val TAG = "Artwork"
 
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newFixedThreadPool(4)
@@ -51,6 +54,7 @@ object Artwork {
             val bitmap = try {
                 fileFor(context, source)?.let { decode(it, widthPx) }
             } catch (e: Exception) {
+                Log.w(TAG, "No picture: ${e.javaClass.simpleName}")
                 null
             } catch (e: OutOfMemoryError) {
                 memory.evictAll()
@@ -94,7 +98,7 @@ object Artwork {
                 conn.disconnect()
             }
             // Originals can be 2000×3000: store a phone-sized copy.
-            val small = decode(temp, STORED_SIDE) ?: return null
+            val small = decode(temp, STORED_SIDE)?.let(::shrink) ?: return null
             temp.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 88, it) }
             return if (temp.renameTo(file)) file else null
         } finally {
@@ -119,13 +123,23 @@ object Artwork {
         return sample
     }
 
+    /** Sampling only halves, so it can leave a picture nearly twice too big: finish the job. */
+    private fun shrink(bitmap: Bitmap): Bitmap {
+        val longest = max(bitmap.width, bitmap.height)
+        if (longest <= STORED_LONGEST) return bitmap
+        val width = max(1, bitmap.width * STORED_LONGEST / longest)
+        val height = max(1, bitmap.height * STORED_LONGEST / longest)
+        return Bitmap.createScaledBitmap(bitmap, width, height, true)
+    }
+
     /** A picture picked from the phone, scaled down. */
     fun fromPhone(context: Context, uri: Uri): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0) return null
         val options = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, STORED_SIDE) }
-        return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        val picked = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        return picked?.let(::shrink)
     }
 
     /** What shows until (or instead of) artwork: a deep colour that's always the same for a title. */

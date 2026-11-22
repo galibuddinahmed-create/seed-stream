@@ -108,7 +108,12 @@ jobs:
       fail-fast: false
       matrix:
         # 30 can also run the arm64 release APK (it translates ARM); 36 is a current Android.
-        api: [30, 36]
+        include:
+          - { api: 30, gpu: swiftshader_indirect }
+          - { api: 35, gpu: swiftshader_indirect }
+          - { api: 36, gpu: swiftshader_indirect }
+          - { api: 36, gpu: lavapipe }
+          - { api: 36, gpu: swangle_indirect }
 
     steps:
       - name: Get the code
@@ -156,8 +161,9 @@ jobs:
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n test -k "$IMAGE" -d pixel_5
-          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -version | head -1
+          nohup bash -c "'$ANDROID_HOME/emulator/emulator' -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu ${{ matrix.gpu }} -memory 3072; echo EMULATOR EXITED with \$?" > "$RUNNER_TEMP/emulator.log" 2>&1 &
 
       - name: Get the new APK
         if: matrix.api == 30
@@ -183,14 +189,14 @@ jobs:
         if: failure()
         run: |
           tail -30 "$RUNNER_TEMP/emulator.log" || true
-          grep -nE "ERROR|FATAL|Segmentation|out of memory|No space" "$RUNNER_TEMP/emulator.log" | head -20 || true
+          grep -nE "ERROR|FATAL|EXITED|Segmentation|out of memory|No space" "$RUNNER_TEMP/emulator.log" | head -20 || true
           df -h /
 
       - name: Keep the screenshots and results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-api${{ matrix.api }}
+          name: e2e-api${{ matrix.api }}-${{ matrix.gpu }}
           path: e2e-out/
           retention-days: 14
 
