@@ -23,8 +23,14 @@ results = []
 size = (1080, 2340)
 
 
-def adb(*args, check=True, binary=False, timeout=120):
-    done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
+def adb(*args, check=True, binary=False, timeout=90):
+    try:
+        done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"      adb didn't answer within {timeout} s: {args}", flush=True)
+        if check:
+            raise
+        return b"" if binary else ""
     if check and done.returncode != 0:
         raise RuntimeError(f"adb {args} failed: {done.stdout!r} {done.stderr!r}")
     return done.stdout if binary else done.stdout.decode("utf-8", "replace")
@@ -111,10 +117,14 @@ def enter(hint, text):
     tap(hint)
     for attempt in range(3):
         time.sleep(2)
-        type_text(text)
-        fields = [(value, box) for value, _, box, kind in nodes() if kind.endswith("EditText")]
-        if any(value == text for value, _ in fields):
-            return
+        for at in range(0, len(text), 6):
+            type_text(text[at:at + 6])
+        fields = []
+        for _ in range(6):  # software rendering can still be catching up with the keys
+            fields = [(value, box) for value, _, box, kind in nodes() if kind.endswith("EditText")]
+            if any(value == text for value, _ in fields):
+                return
+            time.sleep(2)
         print(f"      typing attempt {attempt + 1} got {[value for value, _ in fields]}; retrying", flush=True)
         if fields:
             _, box = fields[0]
@@ -144,8 +154,9 @@ def wait_activity(name, seconds=20):
 
 
 def to_home():
-    for _ in range(4):
-        if "MainActivity" in top_activity():
+    for _ in range(5):
+        # A dialog or the keyboard can be in the way even when Home is the screen underneath.
+        if "MainActivity" in top_activity() and find("Home tab"):
             break
         back()
     else:
@@ -176,6 +187,43 @@ def crashes():
     return log.strip() if APP in log else ""
 
 
+diagnosed = 0
+
+
+def diagnose():
+    """What the device and the test machine were doing: printed, so the log alone explains a failure."""
+    global diagnosed
+    diagnosed += 1
+    if diagnosed > 2:
+        return
+    print("      ---- diagnosis", flush=True)
+    for command in (["free", "-m"], ["df", "-h", "/"]):
+        done = subprocess.run(command, capture_output=True, text=True)
+        print("      host: " + done.stdout.strip().replace("\n", "\n      host: "), flush=True)
+    log = adb("logcat", "-d", "-v", "brief", "-t", "4000", check=False, timeout=30)
+    telling = re.compile(r"AndroidRuntime|FATAL|\bANR\b|F/DEBUG|F/libc|lowmemorykiller|OutOfMemory|Choreographer|"
+                         r"Displayed|am_proc_died|has died|Killing .*seedstream|START u0.*seedstream|Force stopping")
+    for line in [x for x in log.splitlines() if telling.search(x)][-45:]:
+        print("      device: " + line[:400], flush=True)
+    memory = adb("shell", "dumpsys", "meminfo", APP, check=False, timeout=30)
+    for line in memory.splitlines():
+        if re.search(r"TOTAL|Native Heap|Dalvik Heap|Graphics|No process", line):
+            print("      memory: " + line.strip(), flush=True)
+
+
+def frames_while_idle(seconds=8):
+    time.sleep(3)
+    adb("shell", "dumpsys", "gfxinfo", APP, "reset", check=False)
+    time.sleep(seconds)
+    found = re.search(r"Total frames rendered: (\d+)", adb("shell", "dumpsys", "gfxinfo", APP, check=False))
+    return int(found.group(1)) if found else -1
+
+
+def still_when_idle(name):
+    frames = frames_while_idle()
+    check(f"{name}: doesn't redraw endlessly", 0 <= frames <= 30, f"({frames} frames in 8 s of doing nothing)")
+
+
 def check(name, ok, detail=""):
     results.append((name, bool(ok)))
     print(f"{'PASS' if ok else 'FAIL'}  {name}  {detail}", flush=True)
@@ -189,6 +237,7 @@ def check(name, ok, detail=""):
         crash = crashes()
         if crash:
             print(f"      crash:\n{crash[-4000:]}", flush=True)
+        diagnose()
 
 
 def inside_screen(name):
@@ -219,6 +268,7 @@ def library(services):
     time.sleep(4)
     screenshot("03-home")
     inside_screen("home")
+    still_when_idle("home")
     check("only series names go to TVmaze, not films", "Paper Boats" not in " ".join(map(str, services.seen("search"))))
 
     tap("Films tab")
@@ -228,6 +278,7 @@ def library(services):
     open_series()
     time.sleep(3)
     screenshot("05-series")
+    still_when_idle("series page")
     check("series page: seasons", find("Season 1") and find("Season 2"))
     check("series page: episode names", wait_for("1. The Tide", scroll=True))
     check("series page: unsaved episodes are listed too", wait_for("3. Signal Fire", scroll=True))
@@ -333,7 +384,7 @@ def fetching(services):
 def outside_link(services):
     to_home()
     before = list(services.created)
-    outside = "f" * 40
+    outside = fake.HASH_OUTSIDE
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"magnet:?xt=urn:btih:{outside}", APP)
     check("a link from outside asks first", wait_for("Save to your library?", 20))
     check("and saves nothing until you agree", services.created == before)
@@ -403,6 +454,8 @@ def wait_booted():
     adb("shell", "cmd", "netpolicy", "set", "metered-network", "AndroidWifi", "false", check=False)
     adb("shell", "svc", "data", "disable", check=False)
     adb("logcat", "-G", "8M", check=False)
+    # Vulkan drawing hangs the emulator's software GPU on newer Android images.
+    adb("shell", "setprop", "debug.hwui.renderer", "skiagl", check=False)
     w, h = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1]
     size = (int(w), int(h))
 
@@ -423,7 +476,8 @@ def upgrade():
     adb("logcat", "-b", "crash", "-c", check=False)
     adb("install", "-r", "release/Seed-Stream.apk", timeout=240)
     check("the update installs over it", True)
-    adb("shell", "am", "start", "-n", MAIN)
+    time.sleep(8)  # Android finishes replacing the package (and kills the old process) after install returns
+    print("      " + adb("shell", "am", "start", "-W", "-n", MAIN, check=False).strip().replace("\n", " | "), flush=True)
     check("the update starts", wait_for("Connect TorBox", 90))
     check("the update doesn't crash", not crashes())
     screenshot("upgrade")

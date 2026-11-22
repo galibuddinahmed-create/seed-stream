@@ -149,7 +149,9 @@ class LibraryStore(private val context: Context, private val prefs: Prefs) {
             }
             return
         }
-        val gap = if (fetching.isNotEmpty() || prefs.airlockPending.isNotEmpty()) FAST_GAP_MS else NORMAL_GAP_MS
+        // Only what's being fetched needs the faster pace: a queued torrent that never starts would
+        // otherwise keep TorBox being asked every 25 s for good.
+        val gap = if (fetching.isNotEmpty()) FAST_GAP_MS else NORMAL_GAP_MS
         if (!force && System.currentTimeMillis() - lastSync < gap) {
             updateGuides()
             return

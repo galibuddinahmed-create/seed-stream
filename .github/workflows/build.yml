@@ -131,6 +131,13 @@ jobs:
       - name: Build the test app
         run: gradle --no-daemon --stacktrace :app:assembleDebug -PtestServer=http://10.0.2.2:8765
 
+      - name: Give the emulator the memory
+        run: |
+          gradle --stop || true
+          pkill -f KotlinCompileDaemon || true
+          free -m
+          df -h /
+
       - name: Start an emulator
         env:
           API: ${{ matrix.api }}
@@ -150,7 +157,7 @@ jobs:
           echo "disk.dataPartition.size=4G" >> "$ANDROID_AVD_HOME/test.avd/config.ini"
           sed -i 's/^disk.dataPartition.size *=.*/disk.dataPartition.size=4G/' "$ANDROID_AVD_HOME/test.avd/config.ini"
           nohup "$ANDROID_HOME/emulator/emulator" -avd test -partition-size 4096 -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+            -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 
       - name: Get the new APK
         if: matrix.api == 30
@@ -174,7 +181,10 @@ jobs:
 
       - name: Emulator log, if it failed
         if: failure()
-        run: tail -30 "$RUNNER_TEMP/emulator.log" || true
+        run: |
+          tail -30 "$RUNNER_TEMP/emulator.log" || true
+          grep -nE "ERROR|FATAL|Segmentation|out of memory|No space" "$RUNNER_TEMP/emulator.log" | head -20 || true
+          df -h /
 
       - name: Keep the screenshots and results
         if: always()

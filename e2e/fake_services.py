@@ -3,6 +3,7 @@
 Every show, film and video here is made up and generated on the test machine: nothing real is
 fetched and no real account is used. The API shapes follow TorBox's documented responses.
 """
+import hashlib
 import json
 import re
 import subprocess
@@ -18,11 +19,18 @@ TEST_KEY = "test-key-e2e-only"
 EPISODE_SECONDS = 22
 FILM_SECONDS = 100
 
-HASH_SEASON1 = "a" * 40
-HASH_SEASON2 = "b" * 40
-HASH_FILM = "c" * 40
-HASH_EPISODE3 = "d" * 40
-HASH_SLOW = "e" * 40
+
+
+def test_hash(name):
+    return hashlib.sha1(f"seed-stream-test-{name}".encode()).hexdigest()
+
+
+HASH_SEASON1 = test_hash("season1")
+HASH_SEASON2 = test_hash("season2")
+HASH_FILM = test_hash("film")
+HASH_EPISODE3 = test_hash("episode3")
+HASH_SLOW = test_hash("slow")
+HASH_OUTSIDE = test_hash("outside")
 
 
 class State:
