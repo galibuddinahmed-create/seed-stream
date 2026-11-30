@@ -117,15 +117,16 @@ jobs:
           go-version: '1.27.4'
           cache: false
 
-      - name: Fetch the libraries
+      - name: Fetch the libraries (exactly the versions in go.sum)
         run: |
-          go mod tidy
-          echo "----- go.sum begins -----"; cat go.sum; echo "----- go.sum ends -----"
+          go mod download
+          go mod verify
 
       - name: Check and test (a real torrent between two clients on this machine)
         run: |
           go vet ./...
-          go test -count=1 -timeout 8m ./...
+          go test -count=1 -v -timeout 8m ./... 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok )|_test.go' 
+          test ${PIPESTATUS[0]} -eq 0
 
       - name: Build for Windows and Linux
         env:
