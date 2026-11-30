@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import org.json.JSONObject
 import java.io.IOException
 import java.net.DatagramPacket
@@ -132,9 +133,11 @@ object PcLink {
             val text = (if (status >= 400) conn.errorStream else conn.inputStream)?.bufferedReader()?.use { it.readText() } ?: ""
             return TorBoxApi.parseEnvelope(status, text)
         } catch (e: TorBoxException) {
+            Log.w("PcLink", "$method $path: ${e.code}")
             if (e.code == "SERVER_DOWN") throw notOurs()
             throw e
         } catch (e: IOException) {
+            Log.w("PcLink", "$method $path: ${e.javaClass.simpleName}")
             throw unreachable()
         } finally {
             conn.disconnect()

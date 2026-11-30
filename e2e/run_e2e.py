@@ -218,14 +218,14 @@ def diagnose():
     """What the device and the test machine were doing: printed, so the log alone explains a failure."""
     global diagnosed
     diagnosed += 1
-    if diagnosed > 2:
+    if diagnosed > 3:
         return
     print("      ---- diagnosis", flush=True)
     for command in (["free", "-m"], ["df", "-h", "/"]):
         done = subprocess.run(command, capture_output=True, text=True)
         print("      host: " + done.stdout.strip().replace("\n", "\n      host: "), flush=True)
     log = adb("logcat", "-d", "-v", "brief", "-t", "4000", check=False, timeout=30)
-    telling = re.compile(r"AndroidRuntime|FATAL|\bANR\b|F/DEBUG|F/libc|lowmemorykiller|OutOfMemory|Choreographer|"
+    telling = re.compile(r"PcLink|AndroidRuntime|FATAL|\bANR\b|F/DEBUG|F/libc|lowmemorykiller|OutOfMemory|Choreographer|"
                          r"Displayed|am_proc_died|has died|Killing .*seedstream|START u0.*seedstream|Force stopping")
     for line in [x for x in log.splitlines() if telling.search(x)][-45:]:
         print("      device: " + line[:400], flush=True)
@@ -562,7 +562,9 @@ def pc_scenario():
         tap("Connect my PC", 60)
         tap("Type its address", scroll=True)
         enter("For example 192.168.1.20:8710", pc_server.ADDRESS)
-        tap("Connect", last=True)
+        tap("Connect")
+        if not wait_for("6-digit code", 25):
+            check("the PC answers at the typed address", False)
         code = pc.code()
         enter("6-digit code", code)
         tap("Pair")

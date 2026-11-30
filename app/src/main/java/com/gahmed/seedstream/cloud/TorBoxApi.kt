@@ -198,10 +198,16 @@ class TorBoxApi(
         // TorBox's own retry advice: server-side failures up to 3 times, waiting 2 s, 5 s, 15 s.
         val waits = longArrayOf(2_000, 5_000, 15_000)
         var attempt = 0
+        var droppedOnce = false
         while (true) {
             try {
                 return once(method, path, body, contentType, auth)
             } catch (e: TorBoxException) {
+                if (e.code == "NETWORK" && !droppedOnce) {
+                    droppedOnce = true
+                    Thread.sleep(1_000)
+                    continue
+                }
                 val retryable = e.httpStatus == 500 || e.code.endsWith("_ERROR")
                 if (!retryable || attempt >= waits.size) throw e
                 Thread.sleep(waits[attempt++])
