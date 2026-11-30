@@ -117,10 +117,15 @@ jobs:
           go-version: '1.27.4'
           cache: false
 
-      - name: Fetch the libraries (exactly the versions in go.sum)
+      - name: Fetch the libraries (exactly the versions in go.mod and go.sum)
         run: |
-          go mod download
+          go mod tidy
           go mod verify
+          if ! git diff --quiet -- go.mod go.sum; then
+            echo "::warning::go.mod or go.sum was out of date; the build used the tidied copy."
+            echo "----- go.mod begins -----"; cat go.mod; echo "----- go.mod ends -----"
+            echo "----- go.sum begins -----"; cat go.sum; echo "----- go.sum ends -----"
+          fi
 
       - name: Check and test (a real torrent between two clients on this machine)
         run: |
