@@ -134,6 +134,12 @@ def enter(hint, text):
     raise RuntimeError("couldn't type into the box")
 
 
+def hide_keyboard():
+    """Close the on-screen keyboard (it covers buttons, and swipes on it type instead of scrolling)."""
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method", check=False):
+        back()
+
+
 def back():
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     time.sleep(2)
@@ -315,8 +321,8 @@ def connect(services):
     check("a new install offers to connect TorBox", wait_for("Connect TorBox", 60))
     screenshot("01-welcome")
     tap("Connect TorBox")
-    tap("Paste your TorBox API key")
-    type_text(fake.TEST_KEY)
+    enter("Paste your TorBox API key", fake.TEST_KEY)
+    hide_keyboard()
     tap("Save & test", scroll=True)
     check("the key connects", wait_for("Connected to TorBox", 30, exact=False))
     screenshot("02-settings")
@@ -556,7 +562,7 @@ def pc_scenario():
         tap("Connect my PC", 60)
         tap("Type its address", scroll=True)
         enter("For example 192.168.1.20:8710", pc_server.ADDRESS)
-        tap("Connect")
+        tap("Connect", last=True)
         code = pc.code()
         enter("6-digit code", code)
         tap("Pair")

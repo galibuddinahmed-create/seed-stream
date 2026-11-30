@@ -30,6 +30,12 @@ import kotlin.concurrent.thread
 
 class SettingsActivity : Activity() {
 
+    companion object {
+        const val EXTRA_SHOW = "show"
+        const val SHOW_PC = "pc"
+        const val SHOW_TORBOX = "torbox"
+    }
+
     private lateinit var storageView: TextView
     private lateinit var cloudStatus: TextView
     private lateinit var keyInput: EditText
@@ -71,7 +77,8 @@ class SettingsActivity : Activity() {
         root.addView(choice)
         root.addView(note("You can switch back at any time: what you've watched is remembered either way."))
 
-        root.addView(section("My PC"))
+        val pcSection = section("My PC")
+        root.addView(pcSection)
         root.addView(note(
             "Seed Stream Server keeps your library on your own PC: free, no storage limit but your disk, and nothing " +
                 "expires. Install Seed-Stream-Server.exe on the PC (it's on the same download page as this app), then find " +
@@ -86,7 +93,8 @@ class SettingsActivity : Activity() {
         root.addView(flatButton("Forget this PC") { forgetPc() })
         showPcStatus()
 
-        root.addView(section("TorBox (cloud)"))
+        val torBoxSection = section("TorBox (cloud)")
+        root.addView(torBoxSection)
         root.addView(note(
             "Your TorBox account is your library: what's saved in it appears on the home screen, and plays at " +
                 "your full internet speed. You need your own account: sign up at torbox.app, then paste your API key here."
@@ -172,6 +180,14 @@ class SettingsActivity : Activity() {
         })
 
         refreshStorage()
+
+        // "Connect TorBox" / "Connect my PC" on the home screen open Settings at that part.
+        val jumpTo = when (intent.getStringExtra(EXTRA_SHOW)) {
+            SHOW_PC -> pcSection
+            SHOW_TORBOX -> torBoxSection
+            else -> null
+        }
+        if (jumpTo != null && savedInstanceState == null) scroll.post { scroll.scrollTo(0, jumpTo.top) }
     }
 
     // ---------------------------------------------------------------- TorBox key

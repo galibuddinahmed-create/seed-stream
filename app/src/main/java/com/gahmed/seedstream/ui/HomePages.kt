@@ -228,8 +228,8 @@ class HomePages(private val screen: MainActivity) {
                     ).apply { gravity = Gravity.CENTER },
                     matchWrap(dp(10)),
                 )
-                box.addView(primaryButton("Connect TorBox") { openSettings() }, matchWrap(dp(18)))
-                box.addView(flatButton("Connect my PC") { openSettings() }, matchWrap(dp(4)))
+                box.addView(primaryButton("Connect TorBox") { openSettings(SettingsActivity.SHOW_TORBOX) }, matchWrap(dp(18)))
+                box.addView(flatButton("Connect my PC") { openSettings(SettingsActivity.SHOW_PC) }, matchWrap(dp(4)))
             }
             !library.loaded || library.syncing -> {
                 box.addView(label("Opening your library…", 16f, dim = true).apply { gravity = Gravity.CENTER })
@@ -456,8 +456,8 @@ class HomePages(private val screen: MainActivity) {
         screen.startActivity(TitleActivity.intent(screen, title.key))
     }
 
-    private fun openSettings() {
-        screen.startActivity(Intent(screen, SettingsActivity::class.java))
+    private fun openSettings(show: String? = null) {
+        screen.startActivity(Intent(screen, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SHOW, show))
     }
 
     companion object {
