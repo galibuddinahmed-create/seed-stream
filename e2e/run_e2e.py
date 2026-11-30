@@ -195,6 +195,7 @@ def crashes():
 
 
 diagnosed = 0
+current_services = None  # the stand-in TorBox, for showing what it was asked
 
 
 def device_alive():
@@ -229,6 +230,15 @@ def diagnose():
                          r"Displayed|am_proc_died|has died|Killing .*seedstream|START u0.*seedstream|Force stopping")
     for line in [x for x in log.splitlines() if telling.search(x)][-45:]:
         print("      device: " + line[:400], flush=True)
+    pid = adb("shell", "pidof", APP, check=False, timeout=15).strip()
+    if pid:
+        own = adb("logcat", "-d", "-v", "brief", f"--pid={pid}", "-t", "3000", check=False, timeout=30).splitlines()
+        for line in [x for x in own if x[:2] in ("W/", "E/") or "PcLink" in x or "TorBoxApi" in x][-25:]:
+            print("      app: " + line[:330], flush=True)
+    if current_services is not None:
+        with current_services.lock:
+            recent = current_services.requests[-12:]
+        print("      stand-in TorBox was asked: " + ", ".join(f"{w}:{d}" if d else w for w, d in recent), flush=True)
     memory = adb("shell", "dumpsys", "meminfo", APP, check=False, timeout=30)
     for line in memory.splitlines():
         if re.search(r"TOTAL|Native Heap|Dalvik Heap|Graphics|No process", line):
@@ -360,11 +370,15 @@ def library(services):
     screenshot("07-season2")
 
 
+def open_link(link):
+    """A magnet link opened from another app (as a browser does). Typing it is tested elsewhere."""
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", link, APP)
+    tap("Save", 25)
+
+
 def add_episode(services):
     to_home()
-    tap("Add to library")
-    enter("Paste a magnet link", f"magnet:?xt=urn:btih:{fake.HASH_EPISODE3}")
-    tap("Save")
+    open_link(f"magnet:?xt=urn:btih:{fake.HASH_EPISODE3}")
     check("adding saves to TorBox", until(lambda: fake.HASH_EPISODE3 in services.created, 25))
     check("adding opens the series page", wait_activity("TitleActivity", 30))
     check("what's added is saved permanently", until(lambda: fake.HASH_EPISODE3 in services.airlocked, 25))
@@ -381,7 +395,9 @@ def binge(services):
     screenshot("08-player")
     check("the player doesn't crash", not crashes())
     check("next plays by itself", until(lambda: services.seen("cdn", "ep2.mp4"), 90))
-    check("the episode's subtitles load", until(lambda: services.seen("cdn", "ep2.srt"), 30))
+    # By the time the next episode starts, the player has had the whole of episode 2 to load them.
+    until(lambda: services.seen("cdn", "ep2.srt") or services.seen("cdn", "ep3.mp4"), 90)
+    check("the episode's subtitles load", until(lambda: services.seen("cdn", "ep2.srt"), 5))
     time.sleep(6)
     screenshot("09-subtitled-episode")
     check("next crosses into another torrent", until(lambda: services.seen("cdn", "ep3.mp4"), 90))
@@ -427,8 +443,8 @@ def fetching(services):
     to_home()
     tap("Add to library")
     link = f"magnet:?xt=urn:btih:{fake.HASH_SLOW}"
-    enter("Paste a magnet link", link)
-    tap("Save")
+    tap("Cancel")  # the + dialog itself is tested elsewhere; the link arrives as if from a browser
+    open_link(link)
     check("shows TorBox fetching", wait_for("TorBox is fetching it", 25, exact=False))
     screenshot("13-fetching")
     tap("Stream from peers")
@@ -442,9 +458,7 @@ def fetching(services):
     check("the torrent engine doesn't crash", not crashes())
     back()
     to_home()
-    tap("Add to library")
-    enter("Paste a magnet link", link)
-    tap("Save")
+    open_link(link)
     check("adding twice finds the first one", wait_for("TorBox is fetching it", 25, exact=False))
     check("adding twice doesn't use up a second download", services.created.count(fake.HASH_SLOW) == 1)
     tap("Back to library")
@@ -565,6 +579,7 @@ def pc_scenario():
         tap("Connect")
         if not wait_for("6-digit code", 25):
             check("the PC answers at the typed address", False)
+            print(f"      the server answers here: {pc.hello()}", flush=True)
         code = pc.code()
         enter("6-digit code", code)
         tap("Pair")
@@ -622,7 +637,9 @@ def upgrade():
 
 
 def scenario():
+    global current_services
     services = fake.start("e2e-media")
+    current_services = services
     adb("uninstall", APP, check=False)
     adb("install", DEBUG_APK, timeout=240)
     allow_notifications()

@@ -1,5 +1,6 @@
 package com.gahmed.seedstream.cloud
 
+import android.util.Log
 import com.gahmed.seedstream.Endpoints
 import org.json.JSONArray
 import org.json.JSONException
@@ -240,6 +241,8 @@ class TorBoxApi(
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
             return parseEnvelope(status, text)
         } catch (e: IOException) {
+            val why = (e.message ?: "").replace(Regex("token=[^&\\s]*"), "token=…").take(160)
+            Log.w("TorBoxApi", "$method ${path.substringBefore('?')}: ${e.javaClass.simpleName}: $why")
             throw networkProblem()
         } catch (e: IllegalArgumentException) {
             // A key with a line break in it. Not rethrown: the original message contains the key.
