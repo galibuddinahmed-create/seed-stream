@@ -37,7 +37,7 @@ function Run($arguments) {
 
 Check 'installs' ((Run @('--install', '--quiet')) -eq 0)
 Check 'copies itself to the user folder (not AppData)' (Test-Path $installed) $installed
-schtasks.exe /Query /TN 'Seed Stream Server' > $null 2>&1
+cmd.exe /c 'schtasks.exe /Query /TN "Seed Stream Server" >nul 2>&1'
 Check 'makes the start-at-sign-in task' ($LASTEXITCODE -eq 0)
 $links = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) |
     ForEach-Object { Join-Path $_ 'Seed Stream Server.lnk' } | Where-Object { Test-Path $_ }
@@ -72,7 +72,7 @@ if ($running) {
 
 Check 'removes itself' ((Run @('--uninstall', '--quiet')) -eq 0)
 Start-Sleep -Seconds 3
-schtasks.exe /Query /TN 'Seed Stream Server' > $null 2>&1
+cmd.exe /c 'schtasks.exe /Query /TN "Seed Stream Server" >nul 2>&1'
 Check 'the task is gone' ($LASTEXITCODE -ne 0)
 Check 'it stopped' ($null -eq (Hello))
 
