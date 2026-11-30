@@ -99,6 +99,52 @@ jobs:
           path: out/Seed-Stream.apk
           retention-days: 30
 
+  # Seed Stream Server: the library on the owner's own PC (Windows), or later a Linux server.
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Fetch the libraries
+        run: |
+          go mod tidy
+          echo "----- go.sum begins -----"; cat go.sum; echo "----- go.sum ends -----"
+
+      - name: Check and test (a real torrent between two clients on this machine)
+        run: |
+          go vet ./...
+          go test -count=1 -timeout 8m ./...
+
+      - name: Build for Windows and Linux
+        env:
+          CGO_ENABLED: '0'
+          VERSION: 1.0.${{ github.run_number }}
+        run: |
+          mkdir -p ../out
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=$VERSION" -o ../out/Seed-Stream-Server.exe .
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o ../out/seed-stream-server-linux-amd64 .
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o ../out/seed-stream-server-linux-arm64 .
+          ls -l ../out
+
+      - name: Keep the server for testing and publishing
+        uses: actions/upload-artifact@v7
+        with:
+          name: server
+          path: out/
+          retention-days: 30
+
   # The real app, driven through its screens, against a stand-in TorBox and TVmaze. No secrets here.
   emulator-test:
     runs-on: ubuntu-latest
@@ -202,7 +248,7 @@ jobs:
 
   publish:
     if: github.ref == 'refs/heads/main'
-    needs: [build, emulator-test]
+    needs: [build, server, emulator-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -215,6 +261,12 @@ jobs:
           name: apk
           path: out
 
+      - name: Get the server
+        uses: actions/download-artifact@v8
+        with:
+          name: server
+          path: out
+
       - name: Publish the APK on the Releases page
         env:
           GH_TOKEN: ${{ github.token }}
@@ -222,12 +274,13 @@ jobs:
           TAG: v1.0.${{ github.run_number }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" out/Seed-Stream.apk --clobber
+            gh release upload "$TAG" out/Seed-Stream.apk out/Seed-Stream-Server.exe out/seed-stream-server-linux-amd64 out/seed-stream-server-linux-arm64 --clobber
           else
-            gh release create "$TAG" out/Seed-Stream.apk \
+            gh release create "$TAG" out/Seed-Stream.apk out/Seed-Stream-Server.exe out/seed-stream-server-linux-amd64 out/seed-stream-server-linux-arm64 \
               --target "${{ github.sha }}" \
               --title "Seed Stream 1.0.${{ github.run_number }}" \
-              --notes "Tap **Seed-Stream.apk** below to download it, then open the file on your phone to install." \
+              --notes "Phone: tap **Seed-Stream.apk** below, then open the file on your phone to install. PC: **Seed-Stream-Server.exe** is the library server for Windows." \
               --latest
           fi
           echo "Download link: https://github.com/${{ github.repository }}/releases/latest/download/Seed-Stream.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "PC server: https://github.com/${{ github.repository }}/releases/latest/download/Seed-Stream-Server.exe" >> "$GITHUB_STEP_SUMMARY"
