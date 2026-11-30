@@ -15,6 +15,28 @@ engine inside qBittorrent) and **VLC's player**.
 2. Open the downloaded file and tap **Install**. If the phone asks, allow installs from your browser.
 3. Updates install the same way, on top of the old version. Your key, history and kept videos stay.
 
+## Your library on your own PC (Seed Stream Server)
+
+Instead of TorBox, the library can live on your own Windows PC: free, as big as your disk, and nothing
+expires. A video starts playing while the PC is still downloading it.
+
+1. On the PC, download **Seed-Stream-Server.exe** from the same Releases page:
+   https://github.com/galibuddinahmed-create/seed-stream/releases/latest/download/Seed-Stream-Server.exe
+2. Run it. Windows may say "Windows protected your PC": click **More info → Run anyway**. Click **Yes** to
+   install. If Windows asks about network access, click **Allow** (your phone can't reach the PC otherwise).
+3. A page opens with a **6-digit pairing code**. There's also a blue play icon by the clock.
+4. On the phone: Seed Stream → Settings → **Where your library lives → My PC → Find my PC** (phone on the
+   same Wi-Fi), then type the code.
+
+Things to know:
+- The PC has to be **on and awake**. The server keeps it awake while something downloads or streams; there's
+  a setting on its page to keep it awake all the time. Closing a laptop's lid still puts it to sleep.
+- Downloads go to **Videos\Seed Stream** on the PC. A title can be deleted from the PC in the app (title
+  page → ⋮ → Delete from your PC).
+- Away from home, the phone can't reach the PC yet. Tailscale (a free app on both) would make that work: ask
+  for it to be set up.
+- The PC does the torrenting, so your internet provider can see it.
+
 ## Set up TorBox
 
 1. Sign up at **torbox.app**. Saving permanently needs a paid plan (Essential is about $3/month).

@@ -90,6 +90,26 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
   crashing (swiftshader on 35/36), not the app. Keep 35 and 36 on `swangle_indirect`.
 - Screen text and content descriptions are the test's handles: update the test when changing them.
 
+## Seed Stream Server (added 2026-11-30): the library on the owner's own PC
+- `server/` (Go 1.27, anacrolix/torrent v1.64): one exe for Windows (tray, installer), headless for Linux.
+- **Its API copies the parts of TorBox's the app uses** (`mylist`, `createtorrent`, `requestdl`,
+  `checkcached`, `edittorrent` = no-op), so the app uses `TorBoxApi` for both via `cloud/Account`.
+  Extra: `controltorrent delete` (PC only; the app never deletes from TorBox), `streamable` (the
+  file list is known, so it can play while downloading: `TbItem.playable`).
+- Pairing: `POST /v1/api/pair {code}` with the 6-digit code on the PC (5 wrong = locked 5 min and a new
+  code), then a bearer token (only its hash is stored). Discovery: UDP broadcast on port 8711
+  (`cloud/PcLink.find`); the app re-finds the PC by id if its address changes.
+- `/` and `/local/*` answer this PC only: loopback address, Host localhost, and an `X-Seed-Stream`
+  header for POSTs (stops other web sites and DNS rebinding).
+- Storage: part files (unfinished files end in `.part`; finished ones count as complete from their names
+  at start-up, so nothing is re-hashed). `Seed=false`. Keeps the PC awake (`SetThreadExecutionState`)
+  only while downloading or streaming, unless the owner turns on "always".
+- Windows: installs to `%USERPROFILE%\SeedStreamServer` (not AppData) with a Task Scheduler sign-in task
+  and shortcuts, like MT5 PC Alarm. `--install --quiet`, `--uninstall --quiet`, `--headless`.
+- Tests: `go test` runs a real torrent between two clients; `windows-server` job installs, runs, updates,
+  removes on Windows; `e2e/run_e2e.py pc` drives the app against the real server binary.
+- The app allows plain http (base-config) because the PC's address is only known at run time.
+
 ## Data
 - `data/HistoryDb` (SQLite):
   - `history(hash, file_index, …, position_ms, duration_ms, watched_ms, finished, kept, complete)`;
@@ -102,6 +122,8 @@ shared key in `Desktop\chat-notifier-signing\` (never regenerate it).
   its length matches.
 
 ## Decisions (user)
+- 2026-11-30: the user asked for their own server instead of TorBox; on this PC first (Oracle's free tier
+  was discussed: account bans, idle reclaim, 200 GB). The server runs on Linux too, for later.
 - 2026-11-22: the app is the user's own TorBox library (poster rows, series pages, saved in AirLock).
 - Android phone only. Extras chosen: subtitles and keep for offline (not casting, not PiP).
 - No built-in search of torrent sites: it plays links the user provides.

@@ -151,6 +151,26 @@ jobs:
           path: out/
           retention-days: 30
 
+  # The Windows parts of the server on a real Windows machine: install, sign-in task, run, update, remove.
+  windows-server:
+    runs-on: windows-latest
+    needs: server
+    timeout-minutes: 15
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Get the server
+        uses: actions/download-artifact@v8
+        with:
+          name: server
+          path: server-bin
+
+      - name: Test it on Windows
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File server\test-windows.ps1 -Exe "$PWD\server-bin\Seed-Stream-Server.exe"
+
   # The real app, driven through its screens, against a stand-in TorBox and TVmaze. No secrets here.
   emulator-test:
     runs-on: ubuntu-latest
@@ -265,7 +285,7 @@ jobs:
 
   publish:
     if: github.ref == 'refs/heads/main'
-    needs: [build, server, emulator-test]
+    needs: [build, server, windows-server, emulator-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
