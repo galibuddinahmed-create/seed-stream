@@ -1,6 +1,8 @@
 package com.gahmed.seedstream.ui
 
 import android.app.Activity
+import android.os.SystemClock
+import android.util.Log
 import com.gahmed.seedstream.app
 import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudDownloads
@@ -18,7 +20,9 @@ import kotlin.concurrent.thread
 /** Playing and keeping videos from the library: from the phone when they're on it, else from TorBox. */
 object Playback {
 
-    private var opening = false // a second tap while the link loads mustn't open a second player
+    // A second tap while the link loads mustn't open a second player. Forgotten after a minute, in case
+    // the answer never came back.
+    private var openingSince = 0L
 
     /**
      * @param ask show "Resume / Start over"; buttons that already say Resume or Next don't ask.
@@ -80,7 +84,10 @@ object Playback {
         onFailed: () -> Unit,
         started: () -> Unit,
     ) {
-        if (opening) return
+        if (openingSince != 0L && SystemClock.elapsedRealtime() - openingSince < 60_000) {
+            Log.w("Playback", "not starting ${video.file.id}: another one is opening")
+            return
+        }
         val existing = entryFor(activity, video)
         val onPhone = existing != null && Nav.isOnPhone(activity, existing)
         if (!onPhone) {
@@ -93,6 +100,7 @@ object Playback {
                 else -> null
             }
             if (why != null) {
+                Log.w("Playback", "not starting ${video.file.id}: $why")
                 activity.toast(why)
                 onFailed()
                 return
@@ -105,7 +113,7 @@ object Playback {
             return
         }
 
-        opening = true
+        openingSince = SystemClock.elapsedRealtime()
         val api = Account.api(activity)
         thread(isDaemon = true) {
             var link: String? = null
@@ -118,9 +126,10 @@ object Playback {
                 // keep the general message
             }
             activity.runOnUiThread {
-                opening = false
+                openingSince = 0L
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 if (link == null) {
+                    Log.w("Playback", "no link for ${video.file.id}: $problem")
                     activity.toast(problem)
                     onFailed()
                 } else {

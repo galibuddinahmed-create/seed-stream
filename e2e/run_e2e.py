@@ -230,6 +230,9 @@ def diagnose():
                          r"Displayed|am_proc_died|has died|Killing .*seedstream|START u0.*seedstream|Force stopping")
     for line in [x for x in log.splitlines() if telling.search(x)][-45:]:
         print("      device: " + line[:400], flush=True)
+    state = adb("shell", "dumpsys", "connectivity", check=False, timeout=30)
+    for line in [x.strip() for x in state.splitlines() if re.search(r"Active default network|^\s*NetworkAgentInfo", x)][:3]:
+        print("      network: " + line[:250], flush=True)
     pid = adb("shell", "pidof", APP, check=False, timeout=15).strip()
     if pid:
         own = adb("logcat", "-d", "-v", "brief", f"--pid={pid}", "-t", "3000", check=False, timeout=30).splitlines()
@@ -505,18 +508,34 @@ def keep_offline(services):
 
     adb("shell", "svc", "wifi", "disable")
     adb("shell", "svc", "data", "disable")
-    time.sleep(6)
-    streamed = len(services.seen("cdn", "ep1.mp4"))
-    tap("1. The Tide", scroll=True)
-    check("a kept episode opens with no internet", wait_activity("PlayerActivity"))
-    time.sleep(6)
-    screenshot("17-offline")
-    check("it plays from the phone", len(services.seen("cdn", "ep1.mp4")) == streamed and not crashes())
-    back()
-    to_home()
-    tap("Series tab")
-    check("the library still shows with no internet", wait_for("Harbour Lights", 20, scroll=True))
-    screenshot("18-offline-home")
+    try:
+        time.sleep(6)
+        streamed = len(services.seen("cdn", "ep1.mp4"))
+        tap("1. The Tide", scroll=True)
+        check("a kept episode opens with no internet", wait_activity("PlayerActivity"))
+        time.sleep(6)
+        screenshot("17-offline")
+        check("it plays from the phone", len(services.seen("cdn", "ep1.mp4")) == streamed and not crashes())
+        back()
+        to_home()
+        tap("Series tab")
+        check("the library still shows with no internet", wait_for("Harbour Lights", 20, scroll=True))
+        screenshot("18-offline-home")
+    finally:
+        network_on()  # the next test runs on this same emulator
+
+
+def network_on():
+    """Wi-Fi on, and wait until Android has a network again."""
+    adb("shell", "svc", "wifi", "enable", check=False)
+    for _ in range(45):
+        state = adb("shell", "dumpsys", "connectivity", check=False, timeout=30)
+        active = re.search(r"Active default network: (\S+)", state)
+        if active and active.group(1) != "none":
+            time.sleep(3)
+            return
+        time.sleep(2)
+    print("      (no network yet after turning Wi-Fi on)", flush=True)
 
 
 STEPS = [connect, library, add_episode, binge, resume, fetching, outside_link, save_old_series, keep_offline]
@@ -568,6 +587,7 @@ def pc_scenario():
               until(lambda: any(i["id"] == series_id and i["download_finished"] for i in pc.items()), 60),
               [(i["name"], i["download_state"], round(i["progress"], 2)) for i in pc.items()])
 
+        network_on()  # in case the library test stopped while its Wi-Fi was off
         adb("uninstall", APP, check=False)
         adb("install", DEBUG_APK, timeout=240)
         allow_notifications()

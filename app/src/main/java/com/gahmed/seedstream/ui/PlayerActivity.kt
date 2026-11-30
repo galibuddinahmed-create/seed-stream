@@ -93,6 +93,7 @@ class PlayerActivity : Activity() {
     private var pendingWatchedMs = 0L
     private var lastSaved = 0L
     private var ended = false
+    private var nextTries = 0
     private var vlcBuffering = true
     private var nextIndex = -1
     private var subtitleFiles: List<Int> = emptyList()
@@ -508,6 +509,32 @@ class PlayerActivity : Activity() {
         handler.post(step)
     }
 
+    /**
+     * The next episode didn't start (a moment without Wi-Fi, say): try once more by itself, then offer it
+     * again rather than leaving the finished video on screen.
+     */
+    private fun nextFailed() {
+        if (isFinishing || isDestroyed) return
+        nextTries++
+        if (nextTries == 1) {
+            val again = Runnable {
+                countdown = null
+                if (!isFinishing && !isDestroyed) playNext()
+            }
+            countdown = again // so leaving the player cancels it, like the countdown
+            handler.postDelayed(again, 4_000)
+            return
+        }
+        val name = nextName() ?: return
+        nextDialog?.dismiss()
+        nextDialog = AlertDialog.Builder(this)
+            .setTitle("Next episode")
+            .setMessage(name)
+            .setPositiveButton("Play now") { _, _ -> playNext() }
+            .setNegativeButton("Close") { _, _ -> finish() }
+            .show()
+    }
+
     private fun stopCountdown() {
         countdown?.let { handler.removeCallbacks(it) }
         countdown = null
@@ -517,7 +544,7 @@ class PlayerActivity : Activity() {
     private fun playNext() {
         libraryNext?.let { (title, video) ->
             savePosition()
-            Playback.play(this, title, video, ask = false, started = { finish() })
+            Playback.play(this, title, video, ask = false, onFailed = { nextFailed() }, started = { finish() })
             return
         }
         if (inLibrary) return
@@ -611,6 +638,7 @@ class PlayerActivity : Activity() {
                     is TorBoxException -> {
                         spinner.visibility = View.GONE
                         toast("${Account.Name(this@PlayerActivity)}: ${result.detail}")
+                        nextFailed()
                     }
                 }
             }
