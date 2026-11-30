@@ -16,3 +16,5 @@ local.properties
 e2e-out/
 e2e-media/
 __pycache__/
+e2e-pc/
+server-bin/

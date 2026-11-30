@@ -154,7 +154,7 @@ jobs:
   # The real app, driven through its screens, against a stand-in TorBox and TVmaze. No secrets here.
   emulator-test:
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, server]
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -236,6 +236,17 @@ jobs:
       - name: Test the library, playback and offline
         if: ${{ !cancelled() }}
         run: timeout 30m python3 -u e2e/run_e2e.py
+
+      - name: Get the server
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v8
+        with:
+          name: server
+          path: server-bin
+
+      - name: Test the library on the real Seed Stream Server
+        if: ${{ !cancelled() }}
+        run: timeout 15m python3 -u e2e/run_e2e.py pc
 
       - name: Emulator log, if it failed
         if: failure()

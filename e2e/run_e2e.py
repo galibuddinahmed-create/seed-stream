@@ -2,6 +2,7 @@
 
     python3 e2e/run_e2e.py            the library, playback, Keep and offline play (debug build)
     python3 e2e/run_e2e.py upgrade    installs the last published APK, then updates it to the new one
+    python3 e2e/run_e2e.py pc         the library on the real Seed Stream Server instead of TorBox
 """
 import re
 import subprocess
@@ -534,6 +535,66 @@ def allow_notifications():
         adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS", check=False)
 
 
+def pc_scenario():
+    """The real server program: pair by typed address and code, browse, play, delete from the PC."""
+    import pc_server
+
+    services = fake.start("e2e-media")  # still the stand-in TVmaze, for artwork
+    pc = pc_server.PcServer("server-bin/seed-stream-server-linux-amd64", "e2e-media")
+    try:
+        pc.pair_test_tool()
+        series_id = pc.add_series()
+        check("the server takes a .torrent of files it already has",
+              until(lambda: any(i["id"] == series_id and i["download_finished"] for i in pc.items()), 60),
+              [(i["name"], i["download_state"], round(i["progress"], 2)) for i in pc.items()])
+
+        adb("uninstall", APP, check=False)
+        adb("install", DEBUG_APK, timeout=240)
+        allow_notifications()
+        adb("logcat", "-b", "crash", "-c", check=False)
+        adb("shell", "am", "start", "-n", MAIN)
+        tap("Connect my PC", 60)
+        tap("Type its address", scroll=True)
+        enter("For example 192.168.1.20:8710", pc_server.ADDRESS)
+        tap("Connect")
+        code = pc.code()
+        enter("6-digit code", code)
+        tap("Pair")
+        check("pairing with the PC's code works", wait_for(f"Paired with {pc_server.NAME}", 30, exact=False, scroll=True))
+        check("the code is used up once paired", pc.code() != code)
+        screenshot("pc-01-paired")
+        to_home()
+        check("the PC's series is in the library", wait_for("Harbour Lights", 45))
+        screenshot("pc-02-home")
+
+        open_series()
+        check("its episodes are listed", wait_for("1. The Tide", scroll=True))
+        check("nothing TorBox-only shows for a PC", not find("Save permanently", exact=False))
+        tap("Play S1 E1", scroll=True)
+        check("the player opens", wait_activity("PlayerActivity"))
+        time.sleep(10)
+        screenshot("pc-03-player")
+        check("it streams from the PC without crashing", "PlayerActivity" in top_activity() and not crashes())
+        check("next plays from the PC too, then the player closes",
+              until(lambda: "PlayerActivity" not in top_activity(), 120))
+        open_series()
+        check("watched episodes are ticked", wait_for("✓ Watched", exact=False, scroll=True))
+
+        tap("More options")
+        tap("Delete from your PC")
+        tap("Delete")
+        check("deleting removes it from the PC's library", until(lambda: not pc.items(), 30))
+        check("and its files from the PC's disk", until(lambda: not pc.series.exists(), 15),
+              sorted(p.name for p in pc.downloads.rglob("*")))
+        check("the app leaves the deleted series", until(lambda: "MainActivity" in top_activity(), 15))
+        check("no crashes", not crashes())
+    finally:
+        pc.stop()
+        tail = (pc.work / "server-output.txt").read_text(encoding="utf-8", errors="replace").splitlines()[-25:]
+        print("      server: " + "\n      server: ".join(tail), flush=True)
+    del services
+
+
 def upgrade():
     """The APK people really install, over the one they already have."""
     adb("uninstall", APP, check=False)
@@ -576,12 +637,14 @@ def scenario():
 
 def main():
     wait_booted()
-    log_path = out / f"logcat-{'upgrade' if sys.argv[1:] else 'library'}.txt"
+    log_path = out / f"logcat-{sys.argv[1] if sys.argv[1:] else 'library'}.txt"
     log_file = log_path.open("wb")
     follower = subprocess.Popen(["adb", "logcat", "-v", "brief"], stdout=log_file, stderr=subprocess.DEVNULL)
     try:
         if sys.argv[1:] == ["upgrade"]:
             upgrade()
+        elif sys.argv[1:] == ["pc"]:
+            pc_scenario()
         else:
             scenario()
     finally:
