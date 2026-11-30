@@ -39,7 +39,12 @@ data class TbItem(
     val createdAt: String = "",
     val otherHashes: List<String> = emptyList(),
     val active: Boolean = true,
+    /** Seed Stream Server only: the file list is known, so it can play while it downloads. */
+    val streamable: Boolean = false,
 ) {
+    /** Can be played now: ready, or (on your PC) still downloading but with its files known. */
+    val playable: Boolean get() = ready || (streamable && !gone)
+
     fun hasHash(wanted: String): Boolean =
         hash.equals(wanted, ignoreCase = true) || otherHashes.any { it.equals(wanted, ignoreCase = true) }
 
@@ -60,7 +65,7 @@ data class TbItem(
         .put("progress", progress).put("download_speed", speed).put("eta", etaSeconds)
         .put("seeds", seeds).put("download_state", state).put("airlocked", airlocked)
         .put("expires_at", expiresAt ?: JSONObject.NULL).put("created_at", createdAt)
-        .put("alternative_hashes", JSONArray(otherHashes)).put("active", active)
+        .put("alternative_hashes", JSONArray(otherHashes)).put("active", active).put("streamable", streamable)
         .put("files", JSONArray().also { array ->
             for (f in files) {
                 array.put(JSONObject().put("id", f.id).put("name", f.name).put("short_name", f.shortName).put("size", f.size))
@@ -80,7 +85,12 @@ data class TbUser(val plan: Int, val expiresAt: String?) {
  * The few TorBox calls Seed Stream needs (https://api-docs.torbox.app). Blocking: call from a
  * background thread. The API key is never logged, and neither are links (they contain the key).
  */
-class TorBoxApi(private val key: String) {
+class TorBoxApi(
+    private val key: String,
+    private val base: String = Endpoints.torBox,
+    /** Who's being talked to, for messages: "TorBox", or "your PC" for Seed Stream Server. */
+    private val service: String = "TorBox",
+) {
 
     fun me(): TbUser {
         val d = call("GET", "/user/me") as? JSONObject ?: throw unexpected()
@@ -115,6 +125,12 @@ class TorBoxApi(private val key: String) {
 
     /** The torrent if it's already on your account (adding it again would use up a download). */
     fun findByHash(hash: String): TbItem? = list().firstOrNull { it.hasHash(hash) }
+
+    /** Seed Stream Server only (the app never deletes from TorBox): removes a torrent and its files from the PC. */
+    fun deleteFromPc(torrentId: Int) {
+        val body = JSONObject().put("torrent_id", torrentId).put("operation", "delete").toString()
+        call("POST", "/torrents/controltorrent", body.toByteArray(Charsets.UTF_8), "application/json")
+    }
 
     /** Puts a torrent in AirLock: TorBox's permanent storage (paid plans). */
     fun airlock(torrentId: Int) {
@@ -168,7 +184,7 @@ class TorBoxApi(private val key: String) {
 
     /** A link that keeps working (it redirects to a fresh one each time), for downloads that may restart. */
     fun permalink(torrentId: Int, fileId: Int): String =
-        "$BASE/torrents/requestdl?token=${enc(key)}&torrent_id=$torrentId&file_id=$fileId&redirect=true"
+        "$base/torrents/requestdl?token=${enc(key)}&torrent_id=$torrentId&file_id=$fileId&redirect=true"
 
     // ---------------------------------------------------------------- HTTP
 
@@ -195,7 +211,7 @@ class TorBoxApi(private val key: String) {
 
     private fun once(method: String, path: String, body: ByteArray?, contentType: String?, auth: Boolean): Any? {
         val conn = try {
-            URL(BASE + path).openConnection() as HttpURLConnection
+            URL(base + path).openConnection() as HttpURLConnection
         } catch (e: IOException) {
             throw networkProblem()
         }
@@ -221,17 +237,20 @@ class TorBoxApi(private val key: String) {
             throw networkProblem()
         } catch (e: IllegalArgumentException) {
             // A key with a line break in it. Not rethrown: the original message contains the key.
-            throw TorBoxException("BAD_TOKEN", "That API key has characters TorBox keys don't have.")
+            throw TorBoxException("BAD_TOKEN", "That key has characters keys don't have.")
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun networkProblem() =
-        TorBoxException("NETWORK", "Couldn't reach TorBox. Check your internet connection and try again.")
+    private fun networkProblem() = TorBoxException(
+        "NETWORK",
+        if (service == "TorBox") "Couldn't reach TorBox. Check your internet connection and try again."
+        else "Couldn't reach your PC. Check it's on and awake, and that your phone is on the same Wi-Fi.",
+    )
 
     private fun unexpected() =
-        TorBoxException("UNEXPECTED", "TorBox sent an answer Seed Stream didn't understand. Try again later.")
+        TorBoxException("UNEXPECTED", "$service sent an answer Seed Stream didn't understand. Try again later.")
 
     companion object {
         /** Not a failure: added, but waiting for a free download slot. */
@@ -239,7 +258,6 @@ class TorBoxApi(private val key: String) {
 
         private const val PAGE = 1000
 
-        private val BASE: String get() = Endpoints.torBox
 
         fun planName(plan: Int): String = when (plan) {
             0 -> "Free"
@@ -315,6 +333,7 @@ class TorBoxApi(private val key: String) {
                 otherHashes = o.optJSONArray("alternative_hashes")
                     ?.let { hashes -> (0 until hashes.length()).map { hashes.optString(it) } }.orEmpty(),
                 active = o.optBoolean("active", true),
+                streamable = o.optBoolean("streamable"),
             )
         }
 

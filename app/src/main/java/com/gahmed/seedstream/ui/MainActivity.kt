@@ -25,6 +25,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudDownloads
 import com.gahmed.seedstream.data.Storage
 import com.gahmed.seedstream.engine.EngineService
@@ -206,8 +207,11 @@ class MainActivity : Activity() {
         val box = vertical(20)
         box.addView(
             label(
-                if (toTorBox) "It's saved to your TorBox account and sorted into your library."
-                else "TorBox isn't switched on, so this streams from peers. Connect it in Settings to build a library.",
+                when {
+                    toTorBox && Account.isPc(this) -> "It's saved on your PC and sorted into your library. You can start watching while it downloads."
+                    toTorBox -> "It's saved to your TorBox account and sorted into your library."
+                    else -> "No library is set up, so this streams from peers. Set one up in Settings."
+                },
                 14f, dim = true,
             )
         )
@@ -294,7 +298,7 @@ class MainActivity : Activity() {
         val name = app.engine.magnetName(source) ?: "this torrent"
         AlertDialog.Builder(this)
             .setTitle("Save to your library?")
-            .setMessage("“$name” will be added to your TorBox account.")
+            .setMessage(if (Account.isPc(this)) "“$name” will be downloaded to your PC." else "“$name” will be added to your TorBox account.")
             .setPositiveButton("Save") { _, _ -> Nav.openSource(this, source) }
             .setNegativeButton("Cancel", null)
             .show()

@@ -158,6 +158,7 @@ object Library {
     /** The copy to play when several torrents have the same episode. */
     fun best(copies: List<Video>, watched: Watched): Video? = copies.maxWithOrNull(
         compareBy<Video>(
+            { it.item.playable },
             { it.item.ready },
             { watched.started(it)?.lastWatched ?: 0L },
             { it.item.airlocked },
@@ -167,7 +168,7 @@ object Library {
 
     /** Everything playable in watching order, one copy per episode (a double episode once). */
     fun watchOrder(title: Title, watched: Watched): List<Video> {
-        val main = title.videos.filter { !it.isExtra && it.item.ready }
+        val main = title.videos.filter { !it.isExtra && it.item.playable }
         val regular = main.filter { it.season > 0 }.ifEmpty { main }
         val order = regular.groupBy { it.season to it.episode }.values
             .mapNotNull { best(it, watched) }

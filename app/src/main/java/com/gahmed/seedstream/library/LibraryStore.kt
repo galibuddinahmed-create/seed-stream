@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.gahmed.seedstream.Prefs
+import com.gahmed.seedstream.cloud.Account
+import com.gahmed.seedstream.cloud.PcLink
 import com.gahmed.seedstream.cloud.TbItem
 import com.gahmed.seedstream.cloud.TorBoxApi
 import com.gahmed.seedstream.cloud.TorBoxException
@@ -140,7 +142,7 @@ class LibraryStore(private val context: Context, private val prefs: Prefs) {
 
     /** Refreshes from TorBox, at most every 2 minutes (every 30 s while it's fetching) unless [force]. */
     fun refresh(force: Boolean = false) {
-        val key = prefs.torboxKey
+        val key = prefs.cloudKey
         if (key.isBlank() || syncing) return
         if (!Net.allowed(context, prefs)) {
             if (force) {
@@ -160,19 +162,29 @@ class LibraryStore(private val context: Context, private val prefs: Prefs) {
         changed()
         onIo {
             try {
-                val api = TorBoxApi(key)
-                val fresh = api.list()
-                if (key == prefs.torboxKey) {
+                val fresh = try {
+                    Account.api(context).list()
+                } catch (e: TorBoxException) {
+                    // The PC may have a new address on the home network: look for it, by its id.
+                    if (e.code != "NETWORK" || !Account.isPc(context) || !movedPcFound()) throw e
+                    Account.api(context).list()
+                }
+                if (key == prefs.cloudKey) {
                     problem = null
                     setItems(fresh)
                     changed()
-                    airlockPending(api)
+                    if (!Account.isPc(context)) airlockPending(Account.api(context))
                 }
             } catch (e: TorBoxException) {
-                problem = if (e.isBadKey) "TorBox didn't accept your API key. Check it in Settings." else "TorBox: ${e.detail}"
+                val where = Account.Name(context)
+                problem = when {
+                    e.isBadKey && Account.isPc(context) -> "Your PC doesn't know this phone any more. Pair it again in Settings."
+                    e.isBadKey -> "TorBox didn't accept your API key. Check it in Settings."
+                    else -> "$where: ${e.detail}"
+                }
             } finally {
                 // If the key changed meanwhile, the new account still needs its first refresh.
-                lastSync = if (key == prefs.torboxKey) System.currentTimeMillis() else 0L
+                lastSync = if (key == prefs.cloudKey) System.currentTimeMillis() else 0L
                 syncing = false
                 changed()
                 updateGuides(force)
@@ -180,24 +192,62 @@ class LibraryStore(private val context: Context, private val prefs: Prefs) {
         }
     }
 
-    /** A torrent was just added: show it at once, and make it permanent when that setting is on. */
+    /** Seed Stream Server answered at a new address (it changed on the home network). */
+    private fun movedPcFound(): Boolean {
+        val id = prefs.pcId
+        if (id.isBlank()) return false
+        val pc = try {
+            PcLink.find(context).firstOrNull { it.id == id }
+        } catch (e: Exception) {
+            null
+        } ?: return false
+        if (pc.address == prefs.pcAddress) return false
+        prefs.pcAddress = pc.address
+        return true
+    }
+
+    /** A torrent was just added: show it at once, and on TorBox make it permanent when that setting is on. */
     fun added(item: TbItem, done: () -> Unit) {
-        val key = prefs.torboxKey
-        if (prefs.autoAirlock && item.hash.isNotBlank()) prefs.airlockPending += item.hash.lowercase()
+        val key = prefs.cloudKey
+        val torBox = !Account.isPc(context) // everything on the PC is kept anyway
+        if (torBox && prefs.autoAirlock && item.hash.isNotBlank()) prefs.airlockPending += item.hash.lowercase()
         onIo {
-            if (key == prefs.torboxKey) {
+            if (key == prefs.cloudKey) {
                 setItems(listOf(item) + items.filter { it.id != item.id })
                 changed()
             }
             main.post(done)
             updateGuides(force = true)
-            if (key == prefs.torboxKey) airlockPending(TorBoxApi(key))
+            if (torBox && key == prefs.cloudKey) airlockPending(Account.api(context))
         }
     }
 
     /** Added but still in TorBox's queue: make it permanent once it starts and finishes. */
     fun addedToQueue(hash: String) {
-        if (prefs.autoAirlock) prefs.airlockPending += hash.lowercase()
+        if (prefs.autoAirlock && !Account.isPc(context)) prefs.airlockPending += hash.lowercase()
+    }
+
+    /** Your PC only: deletes a title's torrents, and their files, from the PC. [done] gets a message. */
+    fun deleteFromPc(title: Title, done: (String) -> Unit) {
+        val key = prefs.cloudKey
+        onIo {
+            var failure: String? = null
+            val gone = HashSet<Int>()
+            for (item in title.items) {
+                try {
+                    Account.api(context).deleteFromPc(item.id)
+                    gone.add(item.id)
+                } catch (e: TorBoxException) {
+                    failure = e.detail
+                    break
+                }
+            }
+            if (gone.isNotEmpty() && key == prefs.cloudKey) {
+                setItems(items.filter { it.id !in gone })
+                changed()
+            }
+            main.post { done(failure?.let { "Couldn't delete it all: $it" } ?: "Deleted from your PC.") }
+        }
     }
 
     /** Another key, or none: the old account's library mustn't show. */
@@ -257,9 +307,9 @@ class LibraryStore(private val context: Context, private val prefs: Prefs) {
 
     /** "Save permanently" on a title's page. [done] gets a message for the person. */
     fun saveForever(title: Title, done: (String) -> Unit) {
-        val key = prefs.torboxKey
+        val key = prefs.cloudKey
         onIo {
-            val api = TorBoxApi(key)
+            val api = Account.api(context)
             val todo = title.items.filter { it.ready && !it.airlocked }
             val saved = HashSet<Int>()
             var failure: String? = null
@@ -272,7 +322,7 @@ class LibraryStore(private val context: Context, private val prefs: Prefs) {
                     break
                 }
             }
-            if (saved.isNotEmpty() && key == prefs.torboxKey) {
+            if (saved.isNotEmpty() && key == prefs.cloudKey) {
                 setItems(items.map { if (it.id in saved) it.copy(airlocked = true) else it })
                 changed()
             }

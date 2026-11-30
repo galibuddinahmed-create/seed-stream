@@ -19,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudDownloads
 import com.gahmed.seedstream.library.EpisodeRow
 import com.gahmed.seedstream.library.Guide
@@ -102,7 +103,7 @@ class TitleActivity : Activity() {
         if (!library.loaded) return
         val title = library.title(key)
         if (title == null) {
-            toast("That's no longer in your TorBox library.")
+            toast("That's no longer in your library.")
             finish()
             return
         }
@@ -203,6 +204,7 @@ class TitleActivity : Activity() {
 
     /** Whether it's safe in AirLock, or when TorBox will remove it. */
     private fun storage(body: LinearLayout, title: Title) {
+        if (Account.isPc(this)) return // everything on the PC is kept
         val ready = title.items.filter { it.ready }
         if (ready.isEmpty()) return
         val row = horizontal()
@@ -304,7 +306,7 @@ class TitleActivity : Activity() {
         val thumbWidth = dp(124)
         val picture = row.guide?.image ?: if (video != null) app.library.backdrop(title) else null
         val thumb = artFrame(picture, "${title.key}${row.number}", "", thumbWidth)
-        if (video != null && video.item.ready) {
+        if (video != null && video.item.playable) {
             thumb.addView(
                 icon(R.drawable.ic_play, WHITE).apply {
                     background = rounded(0x99000000.toInt(), 18)
@@ -327,7 +329,7 @@ class TitleActivity : Activity() {
         words.addView(label(episodeState(row, video), 12f, dim = true))
         line.addView(words, weighted())
 
-        if (video != null && video.item.ready) {
+        if (video != null && video.item.playable) {
             val kept = entry?.kept == true
             val done = entry != null && kept && entry.complete
             line.addView(
@@ -354,10 +356,10 @@ class TitleActivity : Activity() {
 
         if (video == null) {
             box.alpha = 0.5f
-            box.tappable { toast("This episode isn't in your TorBox library yet. Tap + on the home screen to add a link for it.") }
+            box.tappable { toast("This episode isn't in your library yet. Tap + on the home screen to add a link for it.") }
         } else {
             box.tappable {
-                if (video.item.ready || (entry != null && Nav.isOnPhone(this, entry))) {
+                if (video.item.playable || (entry != null && Nav.isOnPhone(this, entry))) {
                     Playback.play(this, title, video, ask = true)
                 } else {
                     episodeOptions(title, row, video, watched)
@@ -392,8 +394,10 @@ class TitleActivity : Activity() {
                 val percent = progress?.takeIf { it.second > 0 }?.let { " ${it.first * 100 / it.second}%" } ?: ""
                 parts.add("Downloading$percent")
             }
-            video.item.fetching -> parts.add("TorBox is fetching it: ${(video.item.progress * 100).toInt()}%")
-            !video.item.ready -> parts.add("Expired in TorBox: tap to save again")
+            video.item.fetching && video.item.playable ->
+                parts.add("Downloading to ${Account.name(this)}: ${(video.item.progress * 100).toInt()}% · plays now")
+            video.item.fetching -> parts.add("${Account.Name(this)} is fetching it: ${(video.item.progress * 100).toInt()}%")
+            !video.item.ready -> parts.add("Expired in ${Account.name(this)}: tap to save again")
         }
         if (parts.isEmpty()) parts.add(WatchRules.size(video.file.size))
         return parts.joinToString(" · ")
@@ -407,13 +411,13 @@ class TitleActivity : Activity() {
             actions.add(action)
         }
         val entry = watched.entryFor(video)
-        if (video.item.ready) {
+        if (video.item.playable) {
             option("Play") { Playback.play(this, title, video, ask = true) }
             option(if (entry?.kept == true) "Stop keeping for offline" else "Keep for offline") {
                 Playback.setKept(this, title, video, entry?.kept != true) { render() }
             }
         } else if (video.item.gone) {
-            option("Save to TorBox again") { Nav.openSource(this, Playback.magnetFor(video)) }
+            option("Save to ${Account.name(this)} again") { Nav.openSource(this, Playback.magnetFor(video)) }
         }
         if (entry != null && (entry.kept || entry.complete)) {
             option("Delete from this phone") { HistoryActions.deleteFromPhone(this, entry) { render() } }
@@ -424,7 +428,7 @@ class TitleActivity : Activity() {
             render()
         }
         if (row.copies.size > 1) {
-            for (copy in row.copies.filter { it.id != video.id && it.item.ready }) {
+            for (copy in row.copies.filter { it.id != video.id && it.item.playable }) {
                 option("Play other copy (${WatchRules.size(copy.file.size)})") { Playback.play(this, title, copy, ask = true) }
             }
         }
@@ -447,8 +451,31 @@ class TitleActivity : Activity() {
         actions.add { pickPicture() }
         names.add("Use the automatic picture")
         actions.add { app.library.setPicture(title, null) }
+        if (Account.isPc(this)) {
+            names.add("Delete from your PC")
+            actions.add { confirmDeleteFromPc(title) }
+        }
         AlertDialog.Builder(this)
             .setItems(names.toTypedArray()) { _, which -> actions[which]() }
+            .show()
+    }
+
+    private fun confirmDeleteFromPc(title: Title) {
+        val bytes = title.items.sumOf { it.size }
+        AlertDialog.Builder(this)
+            .setTitle("Delete from your PC?")
+            .setMessage(
+                "Deletes “${app.library.nameOf(title)}” (${WatchRules.size(bytes)}) from your PC's disk. This can't be undone, " +
+                    "but your watch history stays, and you can add it again with its link."
+            )
+            .setPositiveButton("Delete") { _, _ ->
+                toast("Deleting…")
+                app.library.deleteFromPc(title) { message ->
+                    toast(message)
+                    if (app.library.title(key) == null) finish()
+                }
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 

@@ -53,7 +53,29 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("cloud_first", true)
         set(v) = sp.edit().putBoolean("cloud_first", v).apply()
 
-    val cloudReady: Boolean get() = torboxKey.isNotBlank() && cloudFirst
+    /** "torbox" or "pc": where the library lives (see cloud/Account). */
+    var librarySource: String
+        get() = sp.getString("library_source", "torbox") ?: "torbox"
+        set(v) = sp.edit().putString("library_source", v).apply()
+
+    /** Seed Stream Server on the person's PC: where it is, its name and id, and this phone's token. */
+    var pcAddress: String
+        get() = sp.getString("pc_address", "") ?: ""
+        set(v) = sp.edit().putString("pc_address", v).apply()
+    var pcName: String
+        get() = sp.getString("pc_name", "") ?: ""
+        set(v) = sp.edit().putString("pc_name", v).apply()
+    var pcId: String
+        get() = sp.getString("pc_id", "") ?: ""
+        set(v) = sp.edit().putString("pc_id", v).apply()
+    var pcToken: String
+        get() = sp.getString("pc_token", "") ?: ""
+        set(v) = sp.edit().putString("pc_token", v).apply()
+
+    /** The key for wherever the library lives: the TorBox API key, or this phone's token for the PC. */
+    val cloudKey: String get() = if (librarySource == "pc") pcToken else torboxKey
+
+    val cloudReady: Boolean get() = cloudKey.isNotBlank() && cloudFirst
 
     /** Put torrents added through the app into AirLock, TorBox's permanent storage. */
     var autoAirlock: Boolean

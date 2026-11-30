@@ -13,6 +13,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudFiles
 import com.gahmed.seedstream.cloud.TbItem
 import com.gahmed.seedstream.cloud.TorBoxApi
@@ -44,7 +45,7 @@ class FilesActivity : Activity() {
     private var held = false
     private var fetchingId = -1
     private var toldLibrary = false
-    private val api by lazy { TorBoxApi(app.prefs.torboxKey) }
+    private val api by lazy { Account.api(this) }
 
     private lateinit var nameView: TextView
     private lateinit var statusView: TextView
@@ -196,14 +197,14 @@ class FilesActivity : Activity() {
             return
         }
         setActions()
-        busy("Saving to TorBox…")
+        busy("Saving to ${Account.name(this)}…")
         thread(isDaemon = true) {
             val result = try {
                 SaveResult.Saved(saveToTorBox(k))
             } catch (e: TorBoxException) {
                 if (e.code == TorBoxApi.QUEUED) SaveResult.Queued else SaveResult.Problem(e)
             } catch (e: Exception) {
-                SaveResult.Problem(TorBoxException("UNEXPECTED", "Something went wrong talking to TorBox."))
+                SaveResult.Problem(TorBoxException("UNEXPECTED", "Something went wrong talking to ${Account.name(this)}."))
             }
             runOnUiThread {
                 // Even if this screen has closed, it's on the account now: tell the library.
@@ -239,7 +240,7 @@ class FilesActivity : Activity() {
 
     private fun showState(k: String, item: TbItem) {
         when {
-            item.ready -> openInLibrary(k, item)
+            item.playable -> openInLibrary(k, item) // on your PC: plays while it downloads
             item.gone -> cloudProblem(TorBoxException("GONE", "TorBox couldn't fetch this torrent."))
             else -> showFetching(item)
         }
@@ -260,11 +261,11 @@ class FilesActivity : Activity() {
         fetchingId = item.id
         if (item.name.isNotBlank()) nameView.text = item.name
         val parts = ArrayList<String>()
-        parts.add("Saved. TorBox is fetching it: ${(item.progress * 100).toInt()}%")
+        parts.add("Saved. ${Account.Name(this)} is fetching it: ${(item.progress * 100).toInt()}%")
         if (item.speed > 0) parts.add(WatchRules.speed(item.speed))
         if (item.etaSeconds in 1..(48 * 3600)) parts.add("about ${WatchRules.duration(item.etaSeconds * 1000)} left")
         var text = parts.joinToString(" · ")
-        if (item.stalled) text += "\nTorBox can't find anyone sharing this torrent yet. It may never finish."
+        if (item.stalled) text += "\n${Account.Name(this)} can't find anyone sharing this torrent yet. It may never finish."
         text += "\nYou don't need to wait here: it appears in your library when it's ready."
         busy(text)
         setActions(
@@ -289,10 +290,10 @@ class FilesActivity : Activity() {
                 if (isFinishing || isDestroyed || fetchingId != id) return@runOnUiThread
                 when (result) {
                     is TbItem ->
-                        if (result.fetching) showFetching(result)
+                        if (result.fetching && !result.playable) showFetching(result)
                         else app.library.added(result) { if (!isFinishing && !isDestroyed) showState(k, result) }
                     is TorBoxException -> {
-                        statusView.text = "Couldn't check TorBox just now (${result.detail}). Trying again…"
+                        statusView.text = "Couldn't check ${Account.name(this)} just now (${result.detail}). Trying again…"
                         handler.postDelayed(cloudPoll, 30_000)
                     }
                 }
@@ -303,12 +304,15 @@ class FilesActivity : Activity() {
     private fun cloudProblem(e: TorBoxException) {
         fetchingId = -1
         showProblem(
-            if (e.isBadKey) "TorBox didn't accept your API key. Check it in Settings."
-            else "TorBox: ${e.detail}"
+            when {
+                e.isBadKey && Account.isPc(this) -> "Your PC doesn't know this phone any more. Pair it again in Settings."
+                e.isBadKey -> "TorBox didn't accept your API key. Check it in Settings."
+                else -> "${Account.Name(this)}: ${e.detail}"
+            }
         )
         setActions(
             primaryButton("Stream from peers") { startPeers() },
-            if (e.isBadKey) settingsButton() else flatButton("Try TorBox again") { startCloud() },
+            if (e.isBadKey) settingsButton() else flatButton("Try ${Account.name(this)} again") { startCloud() },
         )
     }
 
@@ -326,7 +330,7 @@ class FilesActivity : Activity() {
             if (found != null) {
                 autoPlayed = true
                 statusView.setTextColor(color(R.color.text_dim))
-                statusView.text = "Ready in TorBox."
+                statusView.text = "Ready."
                 setActions(primaryButton("Back to library") { finish() })
                 Playback.play(this, found.first, found.second, ask = true, onFailed = { finish() }, started = { finish() })
                 return
@@ -336,7 +340,7 @@ class FilesActivity : Activity() {
         val titles = library.titlesIn(item.hash)
         when (titles.size) {
             0 -> {
-                showProblem("Saved to TorBox, but there are no videos in it to show in your library.")
+                showProblem("Saved to ${Account.name(this)}, but there are no videos in it to show in your library.")
                 setActions(primaryButton("Back to library") { finish() })
             }
             1 -> {
@@ -357,7 +361,7 @@ class FilesActivity : Activity() {
     private fun startPeers() {
         val k = key ?: return
         if (app.history.forTorrent(k).any { app.history.cloudDownloadFor(k, it.fileIndex) != null }) {
-            toast("This is downloading to your phone from TorBox. Let that finish, or stop keeping it, first.")
+            toast("This is downloading to your phone from ${Account.name(this)}. Let that finish, or stop keeping it, first.")
             return
         }
         fetchingId = -1

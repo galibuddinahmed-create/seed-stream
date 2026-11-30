@@ -9,6 +9,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudDownloads
 import com.gahmed.seedstream.data.WatchEntry
 import com.gahmed.seedstream.library.Kind
@@ -195,7 +196,7 @@ class HomePages(private val screen: MainActivity) {
         val items = library.fetching
         if (items.isEmpty()) return
         with(screen) {
-            page.addView(sectionTitle("TorBox is fetching"))
+            page.addView(sectionTitle(if (Account.isPc(screen)) "Downloading on your PC" else "TorBox is fetching"))
             for (item in items.take(6)) {
                 val card = card()
                 card.addView(oneLine(item.name.ifBlank { "New torrent" }, 14f, bold = true))
@@ -208,7 +209,7 @@ class HomePages(private val screen: MainActivity) {
                     item.speed > 0 -> "${(item.progress * 100).toInt()}% · ${WatchRules.speed(item.speed)}"
                     else -> "${(item.progress * 100).toInt()}%"
                 }
-                card.addView(oneLine("$state · appears here when ready", 12f, dim = true))
+                card.addView(oneLine(if (item.playable) "$state · you can watch it already" else "$state · appears here when ready", 12f, dim = true))
                 page.addView(card, sideMargins(gap))
             }
         }
@@ -217,17 +218,18 @@ class HomePages(private val screen: MainActivity) {
     private fun welcome(page: LinearLayout) = with(screen) {
         val box = vertical(28).apply { gravity = Gravity.CENTER_HORIZONTAL }
         when {
-            prefs.torboxKey.isBlank() -> {
+            prefs.cloudKey.isBlank() -> {
                 box.addView(label("Your own streaming library", 22f, bold = true).apply { gravity = Gravity.CENTER })
                 box.addView(
                     label(
-                        "Connect your TorBox account and everything saved in it appears here: series with " +
-                            "artwork, seasons and episodes, plus your films.",
+                        "Keep your library on your own PC with Seed Stream Server, or in a TorBox account. " +
+                            "Everything in it appears here: series with artwork, seasons and episodes, plus your films.",
                         15f, dim = true,
                     ).apply { gravity = Gravity.CENTER },
                     matchWrap(dp(10)),
                 )
                 box.addView(primaryButton("Connect TorBox") { openSettings() }, matchWrap(dp(18)))
+                box.addView(flatButton("Connect my PC") { openSettings() }, matchWrap(dp(4)))
             }
             !library.loaded || library.syncing -> {
                 box.addView(label("Opening your library…", 16f, dim = true).apply { gravity = Gravity.CENTER })
@@ -236,7 +238,7 @@ class HomePages(private val screen: MainActivity) {
                 box.addView(label("Your library is empty", 22f, bold = true).apply { gravity = Gravity.CENTER })
                 box.addView(
                     label(
-                        "Tap + and paste a magnet link, or open a .torrent file. It's saved to TorBox and shows " +
+                        "Tap + and paste a magnet link, or open a .torrent file. It's saved to ${Account.name(screen)} and shows " +
                             "up here, sorted into series and episodes.",
                         15f, dim = true,
                     ).apply { gravity = Gravity.CENTER },
@@ -249,7 +251,7 @@ class HomePages(private val screen: MainActivity) {
     }
 
     private fun banners(page: LinearLayout) {
-        if (prefs.torboxKey.isBlank()) return
+        if (prefs.cloudKey.isBlank()) return
         with(screen) {
             val problem = library.problem
             if (problem != null) {
@@ -287,7 +289,7 @@ class HomePages(private val screen: MainActivity) {
         if (titles.isEmpty()) {
             val what = if (series) "series" else "films"
             page.addView(
-                screen.label("No $what yet. Anything you add with + is saved to TorBox and sorted for you.", 15f, dim = true)
+                screen.label("No $what yet. Anything you add with + is saved to ${Account.name(screen)} and sorted for you.", 15f, dim = true)
                     .apply { setPadding(side, screen.dp(32), side, 0) }
             )
             return
@@ -412,7 +414,7 @@ class HomePages(private val screen: MainActivity) {
                 oneLine(text, 22f, bold = true).apply { if (brand) setTextColor(color(R.color.accent)) },
                 weighted(),
             )
-            if (prefs.torboxKey.isNotBlank()) {
+            if (prefs.cloudKey.isNotBlank()) {
                 addView(iconButton(R.drawable.ic_refresh, "Refresh library") {
                     library.refresh(force = true)
                     toast("Updating your library…")

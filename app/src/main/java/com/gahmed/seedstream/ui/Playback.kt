@@ -2,9 +2,9 @@ package com.gahmed.seedstream.ui
 
 import android.app.Activity
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudDownloads
 import com.gahmed.seedstream.cloud.CloudFiles
-import com.gahmed.seedstream.cloud.TorBoxApi
 import com.gahmed.seedstream.cloud.TorBoxException
 import com.gahmed.seedstream.data.WatchEntry
 import com.gahmed.seedstream.library.Library
@@ -85,9 +85,9 @@ object Playback {
         val onPhone = existing != null && Nav.isOnPhone(activity, existing)
         if (!onPhone) {
             val why = when {
-                !video.item.ready && video.item.fetching -> "TorBox is still fetching this one."
-                !video.item.ready -> "TorBox no longer has this one. Press and hold it to save it again."
-                activity.app.prefs.torboxKey.isBlank() -> "Add your TorBox key in Settings first."
+                !video.item.playable && video.item.fetching -> "${Account.Name(activity)} is still fetching this one."
+                !video.item.playable -> "${Account.Name(activity)} no longer has this one. Press and hold it to save it again."
+                !Account.connected(activity) -> "Set up where your library lives in Settings first."
                 !Net.allowed(activity, activity.app.prefs) ->
                     "You're on mobile data and Wi-Fi only is on. Connect to Wi-Fi, or change it in Settings."
                 else -> null
@@ -106,14 +106,14 @@ object Playback {
         }
 
         opening = true
-        val api = TorBoxApi(activity.app.prefs.torboxKey)
+        val api = Account.api(activity)
         thread(isDaemon = true) {
             var link: String? = null
-            var problem = "Couldn't get the video from TorBox."
+            var problem = "Couldn't get the video from ${Account.name(activity)}."
             try {
                 link = api.link(video.item.id, video.file.id)
             } catch (e: TorBoxException) {
-                problem = "TorBox: ${e.detail}"
+                problem = "${Account.Name(activity)}: ${e.detail}"
             } catch (e: Exception) {
                 // keep the general message
             }
@@ -144,7 +144,7 @@ object Playback {
             return
         }
         if (!video.item.ready) {
-            activity.toast("It can be kept once TorBox has it ready.")
+            activity.toast("It can be kept once it's fully downloaded.")
             return
         }
         val entry = record(activity, title, video) ?: return

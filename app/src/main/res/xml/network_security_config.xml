@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The video player reads the torrent through a tiny web server inside the app itself. -->
+<!--
+  Plain http is allowed because Seed Stream Server runs on the person's own PC, at an address on
+  their home network (or Tailscale) that can't be known in advance. TorBox and TVmaze are always
+  called over https by the app's code.
+-->
 <network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>

@@ -131,6 +131,35 @@ class TorBoxApiTest {
     }
 }
 
+class PcTest {
+
+    @Test
+    fun addressesAreTidied() {
+        assertEquals("192.168.1.20:8710", com.gahmed.seedstream.cloud.PcLink.normalise("192.168.1.20"))
+        assertEquals("192.168.1.20:8710", com.gahmed.seedstream.cloud.PcLink.normalise(" http://192.168.1.20:8710/ "))
+        assertEquals("my-pc.tailnet.ts.net:9000", com.gahmed.seedstream.cloud.PcLink.normalise("my-pc.tailnet.ts.net:9000"))
+        assertNull(com.gahmed.seedstream.cloud.PcLink.normalise(""))
+        assertNull(com.gahmed.seedstream.cloud.PcLink.normalise("192.168.1.20:99999"))
+        assertNull(com.gahmed.seedstream.cloud.PcLink.normalise("user@evil:8710"))
+        assertNull(com.gahmed.seedstream.cloud.PcLink.normalise("two words"))
+    }
+
+    @Test
+    fun aPcPlaysWhileItDownloads() {
+        val downloading = TorBoxApi.parseItem(
+            JSONObject("""{"id":3,"hash":"h","name":"n","size":10,"download_finished":false,"download_present":false,
+            "progress":0.4,"download_state":"downloading","active":true,"streamable":true,"files":[]}""")
+        )
+        assertFalse(downloading.ready)
+        assertTrue(downloading.playable)
+        assertTrue(downloading.fetching)
+        // TorBox items never say "streamable": they only play when ready, as before.
+        val torBox = TorBoxApi.parseItem(JSONObject("""{"id":4,"hash":"h","name":"n","download_finished":false,"download_present":false,"files":[]}"""))
+        assertFalse(torBox.playable)
+        assertEquals(downloading, TorBoxApi.parseItem(JSONObject(downloading.toJson().toString())))
+    }
+}
+
 class CloudFilesTest {
 
     private val item = TorBoxApi.parseItem(JSONObject(TorBoxApiTest.SHOW_JSON))

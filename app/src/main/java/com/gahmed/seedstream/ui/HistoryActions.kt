@@ -3,6 +3,7 @@ package com.gahmed.seedstream.ui
 import android.app.Activity
 import android.app.AlertDialog
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudDownloads
 import com.gahmed.seedstream.data.HistoryDb
 import com.gahmed.seedstream.data.WatchEntry
@@ -17,7 +18,7 @@ object HistoryActions {
 
     fun play(activity: Activity, entry: WatchEntry, ask: Boolean = true) {
         val found = activity.app.library.video(entry.key, entry.filePath, entry.fileSize)
-        if (found != null && found.second.item.ready) Playback.play(activity, found.first, found.second, ask)
+        if (found != null && found.second.item.playable) Playback.play(activity, found.first, found.second, ask)
         else Nav.openEntry(activity, entry)
     }
 
@@ -61,7 +62,7 @@ object HistoryActions {
             return
         }
         if (HistoryDb.isCloudIndex(entry.fileIndex)) {
-            activity.toast("Asking TorBox…")
+            activity.toast("Asking ${Account.name(activity)}…")
             thread(isDaemon = true) {
                 val message = CloudDownloads.keepFromHistory(activity, entry)
                 activity.runOnUiThread {
@@ -85,7 +86,7 @@ object HistoryActions {
     /** Only this video: other kept episodes from the same torrent stay. */
     fun deleteFromPhone(activity: Activity, entry: WatchEntry, changed: () -> Unit) {
         AlertDialog.Builder(activity)
-            .setMessage("Delete “${entry.title}” from this phone? It stays in TorBox and in your history.")
+            .setMessage("Delete “${entry.title}” from this phone? It stays in ${Account.name(activity)} and in your history.")
             .setPositiveButton("Delete") { _, _ ->
                 val app = activity.app
                 val path = MediaFiles.safePath(entry.filePath)

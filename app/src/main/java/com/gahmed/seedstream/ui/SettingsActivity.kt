@@ -10,13 +10,18 @@ import android.text.InputType
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.app.ProgressDialog
 import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import com.gahmed.seedstream.R
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
+import com.gahmed.seedstream.cloud.PcLink
 import com.gahmed.seedstream.cloud.TorBoxApi
 import com.gahmed.seedstream.cloud.TorBoxException
 import com.gahmed.seedstream.data.Storage
@@ -28,6 +33,10 @@ class SettingsActivity : Activity() {
     private lateinit var storageView: TextView
     private lateinit var cloudStatus: TextView
     private lateinit var keyInput: EditText
+    private lateinit var pcStatus: TextView
+    private lateinit var choosePc: RadioButton
+    private lateinit var chooseTorBox: RadioButton
+    private var showingChoice = false // the radio buttons are being set by the app, not tapped
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,7 +48,45 @@ class SettingsActivity : Activity() {
 
         root.addView(heading("Settings"))
 
-        root.addView(section("Cloud streaming (TorBox)"))
+        root.addView(section("Where your library lives"))
+        val choice = RadioGroup(this)
+        choosePc = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "My PC (Seed Stream Server)"
+            setTextColor(color(R.color.text))
+        }
+        chooseTorBox = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "TorBox (cloud)"
+            setTextColor(color(R.color.text))
+        }
+        choice.addView(choosePc)
+        choice.addView(chooseTorBox)
+        choice.check(if (Account.isPc(this)) choosePc.id else chooseTorBox.id)
+        choice.setOnCheckedChangeListener { _, checked ->
+            if (!showingChoice) {
+                if (checked == choosePc.id) usePc() else useTorBox()
+            }
+        }
+        root.addView(choice)
+        root.addView(note("You can switch back at any time: what you've watched is remembered either way."))
+
+        root.addView(section("My PC"))
+        root.addView(note(
+            "Seed Stream Server keeps your library on your own PC: free, no storage limit but your disk, and nothing " +
+                "expires. Install Seed-Stream-Server.exe on the PC (it's on the same download page as this app), then find " +
+                "it here while your phone is on the same Wi-Fi."
+        ))
+        pcStatus = label("", 14f).apply { setPadding(0, dp(6), 0, dp(4)) }
+        root.addView(pcStatus)
+        val pcButtons = horizontal()
+        pcButtons.addView(primaryButton("Find my PC") { findPc() })
+        pcButtons.addView(flatButton("Type its address") { typeAddress() })
+        root.addView(pcButtons, matchWrap(dp(4)))
+        root.addView(flatButton("Forget this PC") { forgetPc() })
+        showPcStatus()
+
+        root.addView(section("TorBox (cloud)"))
         root.addView(note(
             "Your TorBox account is your library: what's saved in it appears on the home screen, and plays at " +
                 "your full internet speed. You need your own account: sign up at torbox.app, then paste your API key here."
@@ -58,8 +105,8 @@ class SettingsActivity : Activity() {
         keyButtons.addView(primaryButton("Save & test") { saveAndTestKey() })
         keyButtons.addView(flatButton("Get my API key") { openTorBoxSettings() })
         root.addView(keyButtons, matchWrap(dp(4)))
-        root.addView(switch("Use the cloud first", prefs.cloudFirst) { prefs.cloudFirst = it })
-        root.addView(note("On: links you add are saved to TorBox and join your library. Off: links stream from peers."))
+        root.addView(switch("Save links to my library", prefs.cloudFirst) { prefs.cloudFirst = it })
+        root.addView(note("On: links you add are saved to your library (your PC or TorBox). Off: links stream from peers."))
         root.addView(flatButton("Remove my TorBox key") { removeKey() })
         showCloudStatus()
 
@@ -199,8 +246,222 @@ class SettingsActivity : Activity() {
     private fun storeKey(key: String) {
         val changed = key != app.prefs.torboxKey
         app.prefs.torboxKey = key
+        if (Account.isPc(this)) return // the library is on the PC: this key is for later
         if (changed) app.library.accountChanged()
         app.library.refresh(force = true)
+    }
+
+    // ---------------------------------------------------------------- your PC
+
+    private fun switchTo(source: String) {
+        if (app.prefs.librarySource == source) return
+        app.prefs.librarySource = source
+        app.library.accountChanged()
+        app.library.refresh(force = true)
+    }
+
+    private fun usePc() {
+        if (app.prefs.pcToken.isBlank()) {
+            findPc() // it switches once a PC is paired
+        } else {
+            switchTo(Account.PC)
+            toast("Your library is on ${app.prefs.pcName.ifBlank { "your PC" }} now.")
+        }
+    }
+
+    private fun useTorBox() {
+        switchTo(Account.TORBOX)
+        if (app.prefs.torboxKey.isBlank()) toast("Paste your TorBox API key below.")
+    }
+
+    private fun showChoice() {
+        val pc = Account.isPc(this)
+        showingChoice = true
+        (if (pc) choosePc else chooseTorBox).isChecked = true
+        showingChoice = false
+    }
+
+    private fun showPcStatus() {
+        val prefs = app.prefs
+        if (prefs.pcToken.isBlank()) {
+            pcStatus.setTextColor(color(R.color.text_dim))
+            pcStatus.text = "No PC paired yet."
+            return
+        }
+        val name = prefs.pcName.ifBlank { "your PC" }
+        pcStatus.setTextColor(color(R.color.text_dim))
+        pcStatus.text = "Checking $name…"
+        val address = prefs.pcAddress
+        thread(isDaemon = true) {
+            val problem = try {
+                PcLink.hello(address)
+                null
+            } catch (e: TorBoxException) {
+                e.detail
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (problem == null) {
+                    pcStatus.setTextColor(color(R.color.good))
+                    pcStatus.text = "Paired with $name ($address)"
+                } else {
+                    pcStatus.setTextColor(color(R.color.problem))
+                    pcStatus.text = "Paired with $name, but it can't be reached right now. $problem"
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun findPc() {
+        val waiting = ProgressDialog.show(this, null, "Looking for your PC on this Wi-Fi…", true)
+        thread(isDaemon = true) {
+            val found = try {
+                PcLink.find(this)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                waiting.dismiss()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (found.size) {
+                    0 -> AlertDialog.Builder(this)
+                        .setTitle("No PC found")
+                        .setMessage(
+                            "Check that Seed Stream Server is running on your PC (the blue play icon by the clock), and that " +
+                                "your phone is on the same Wi-Fi. If Windows asked about network access when it started, " +
+                                "it needs \"Allow\".\n\nYou can also type the address shown on the PC's Seed Stream Server page."
+                        )
+                        .setPositiveButton("Type its address") { _, _ -> typeAddress() }
+                        .setNegativeButton("Close") { _, _ -> showChoice() }
+                        .setOnCancelListener { showChoice() }
+                        .show()
+                    1 -> askCode(found[0])
+                    else -> AlertDialog.Builder(this)
+                        .setTitle("Which PC?")
+                        .setItems(found.map { "${it.name} (${it.address})" }.toTypedArray()) { _, which -> askCode(found[which]) }
+                        .setOnCancelListener { showChoice() }
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun typeAddress() {
+        val input = EditText(this).apply {
+            hint = "For example 192.168.1.20:8710"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+            setTextColor(color(R.color.text))
+            setHintTextColor(color(R.color.text_dim))
+            setText(app.prefs.pcAddress)
+        }
+        val box = vertical(20)
+        box.addView(label("It's shown on Seed Stream Server's page on the PC.", 14f, dim = true))
+        box.addView(input, matchWrap(dp(8)))
+        AlertDialog.Builder(this)
+            .setTitle("Your PC's address")
+            .setView(box)
+            .setPositiveButton("Connect") { _, _ ->
+                val address = PcLink.normalise(input.text.toString())
+                if (address == null) {
+                    toast("That isn't an address. It looks like 192.168.1.20:8710.")
+                    showChoice()
+                    return@setPositiveButton
+                }
+                thread(isDaemon = true) {
+                    val result: Any = try {
+                        PcLink.hello(address)
+                    } catch (e: TorBoxException) {
+                        e
+                    }
+                    runOnUiThread {
+                        when (result) {
+                            is PcLink.Pc -> askCode(result)
+                            is TorBoxException -> {
+                                toast(result.detail)
+                                showChoice()
+                            }
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ -> showChoice() }
+            .show()
+    }
+
+    private fun askCode(pc: PcLink.Pc) {
+        val input = EditText(this).apply {
+            hint = "6-digit code"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine()
+            setTextColor(color(R.color.text))
+            setHintTextColor(color(R.color.text_dim))
+        }
+        val box = vertical(20)
+        box.addView(label("Type the pairing code shown on ${pc.name}: on Seed Stream Server's page, or in the blue play icon's menu by the clock.", 14f, dim = true))
+        box.addView(input, matchWrap(dp(8)))
+        AlertDialog.Builder(this)
+            .setTitle("Pair with ${pc.name}")
+            .setView(box)
+            .setPositiveButton("Pair") { _, _ -> pair(pc, input.text.toString()) }
+            .setNegativeButton("Cancel") { _, _ -> showChoice() }
+            .show()
+    }
+
+    private fun pair(pc: PcLink.Pc, code: String) {
+        thread(isDaemon = true) {
+            val result: Any = try {
+                PcLink.pair(pc.address, code, this)
+            } catch (e: TorBoxException) {
+                e
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (result) {
+                    is String -> {
+                        val prefs = app.prefs
+                        prefs.pcAddress = pc.address
+                        prefs.pcName = pc.name
+                        prefs.pcId = pc.id
+                        prefs.pcToken = result
+                        prefs.librarySource = Account.TORBOX // so switchTo sees a change
+                        switchTo(Account.PC)
+                        showChoice()
+                        showPcStatus()
+                        toast("Paired. Your library is on ${pc.name} now.")
+                    }
+                    is TorBoxException -> {
+                        toast(result.detail)
+                        showChoice()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun forgetPc() {
+        if (app.prefs.pcToken.isBlank()) {
+            toast("No PC is paired.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setMessage("Forget ${app.prefs.pcName.ifBlank { "your PC" }} on this phone? Its library stays on the PC; you can pair again with a new code.")
+            .setPositiveButton("Forget") { _, _ ->
+                val prefs = app.prefs
+                prefs.pcToken = ""
+                prefs.pcAddress = ""
+                prefs.pcName = ""
+                prefs.pcId = ""
+                if (Account.isPc(this)) {
+                    prefs.librarySource = Account.PC // so switchTo sees a change
+                    switchTo(Account.TORBOX)
+                }
+                showChoice()
+                showPcStatus()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun openTorBoxSettings() {

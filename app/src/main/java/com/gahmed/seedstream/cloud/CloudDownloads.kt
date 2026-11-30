@@ -21,7 +21,7 @@ object CloudDownloads {
     /** Starts keeping [entry]. Returns a message for the person, or null when it started. Background thread. */
     fun keep(context: Context, entry: WatchEntry, torrentId: Int, fileId: Int): String? {
         val app = context.app
-        val apiKey = app.prefs.torboxKey.ifBlank { return "Add your TorBox key in Settings first." }
+        if (!Account.connected(context)) return "Set up where your library lives in Settings first."
         if (entry.key in app.engine.activeKeys()) return "This video is also open as a peer download. Close it and try again."
         val dm = context.getSystemService(DownloadManager::class.java) ?: return "This phone has no download manager."
         val path = MediaFiles.safePath(entry.filePath)
@@ -39,7 +39,7 @@ object CloudDownloads {
                 dm.remove(it)
                 app.history.removeCloudDownload(it)
             }
-            val request = DownloadManager.Request(Uri.parse(TorBoxApi(apiKey).permalink(torrentId, fileId)))
+            val request = DownloadManager.Request(Uri.parse(Account.api(context).permalink(torrentId, fileId)))
                 .setTitle(entry.title)
                 .setDescription("Seed Stream · keeping for offline")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -115,15 +115,15 @@ object CloudDownloads {
      */
     fun keepFromHistory(context: Context, entry: WatchEntry): String? {
         val app = context.app
-        val apiKey = app.prefs.torboxKey.ifBlank { return "Add your TorBox key in Settings first." }
+        if (!Account.connected(context)) return "Set up where your library lives in Settings first."
         if (entry.source.isBlank()) return "This video's link wasn't saved."
         return try {
-            val api = TorBoxApi(apiKey)
+            val api = Account.api(context)
             val item = api.findByHash(entry.key) ?: run {
                 if (!api.isCached(entry.key)) return "It isn't ready in the cloud. Open it and choose \"Fetch it in the cloud\" first."
                 api.item(api.create(entry.source, entry.key, onlyIfCached = true))
             }
-            if (!item.ready) return "TorBox is still fetching it. Try again when it's ready."
+            if (!item.ready) return "It isn't fully downloaded yet. Try again when it is."
             val file = CloudFiles.fileFor(item, entry.fileIndex, entry.filePath, entry.fileSize)
                 ?: return "Couldn't find this video in the cloud copy of the torrent."
             keep(context, entry, item.id, file.id)

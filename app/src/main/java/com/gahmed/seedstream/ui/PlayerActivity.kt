@@ -26,11 +26,11 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import com.gahmed.seedstream.app
+import com.gahmed.seedstream.cloud.Account
 import com.gahmed.seedstream.cloud.CloudDownloads
 import com.gahmed.seedstream.cloud.CloudFiles
 import com.gahmed.seedstream.cloud.TbFile
 import com.gahmed.seedstream.cloud.TbItem
-import com.gahmed.seedstream.cloud.TorBoxApi
 import com.gahmed.seedstream.cloud.TorBoxException
 import com.gahmed.seedstream.data.Storage
 import com.gahmed.seedstream.engine.StreamController
@@ -370,7 +370,7 @@ class PlayerActivity : Activity() {
             if (ticks % 2 == 0) pieceBar.parts = c.downloadedMap(200)
             if (ticks % 3 == 0) addReadySubtitles()
         } else if (isCloud) {
-            statsView.text = "☁ Streaming from TorBox at full speed"
+            statsView.text = if (Account.isPc(this)) "Streaming from your PC" else "☁ Streaming from TorBox at full speed"
             if (!errorShown) messageView.text = if (busy) "Loading from the cloud…" else ""
             if (ticks % 3 == 0) addReadySubtitles()
         } else {
@@ -406,19 +406,19 @@ class PlayerActivity : Activity() {
         if (fetchingLink) return
         if (reconnects >= MAX_RECONNECTS) {
             reconnecting = false
-            showError("$CANT_PLAY Or the connection to TorBox was lost: go back and play it again.")
+            showError("$CANT_PLAY Or the connection to ${Account.name(this)} was lost: go back and play it again.")
             return
         }
         reconnects++
         reconnecting = true
         fetchingLink = true
         val resumeAt = if (lastTimeMs > 0) lastTimeMs else startMs
-        val apiKey = app.prefs.torboxKey
+        val api = Account.api(this)
         val torrentId = cloudTorrentId
         val fileId = cloudFileId
         thread(isDaemon = true) {
             val url = try {
-                TorBoxApi(apiKey).link(torrentId, fileId)
+                api.link(torrentId, fileId)
             } catch (e: Exception) {
                 null
             }
@@ -429,7 +429,7 @@ class PlayerActivity : Activity() {
                 val vlc = libVlc
                 if (url == null || mp == null || vlc == null) {
                     reconnecting = false
-                    showError("Lost the connection to TorBox. Go back and play it again when you're online.")
+                    showError("Lost the connection to ${Account.name(this)}. Go back and play it again when it's reachable.")
                     return@runOnUiThread
                 }
                 cloudUrl = url
@@ -545,13 +545,12 @@ class PlayerActivity : Activity() {
 
     /** Cloud mode: fetch the torrent's file list once, for its subtitles and the next episode. */
     private fun loadCloudExtras() {
-        val apiKey = app.prefs.torboxKey
+        val api = Account.api(this)
         val torrentId = cloudTorrentId
         val fileId = cloudFileId
-        if (apiKey.isBlank() || torrentId < 0) return
+        if (!Account.connected(this) || torrentId < 0) return
         thread(isDaemon = true) {
             try {
-                val api = TorBoxApi(apiKey)
                 val item = api.item(torrentId, fresh = false)
                 val video = item.files.firstOrNull { it.id == fileId }
                 val subtitleLinks = if (video == null) emptyList() else {
@@ -581,7 +580,7 @@ class PlayerActivity : Activity() {
     private fun playNextCloud() {
         val item = cloudItem ?: return
         val next = cloudNext ?: return
-        val apiKey = app.prefs.torboxKey
+        val api = Account.api(this)
         savePosition()
         val history = app.history
         val idx = CloudFiles.historyIndex(history.findByFile(key, next.name, next.size)?.fileIndex, next.id)
@@ -598,7 +597,7 @@ class PlayerActivity : Activity() {
         spinner.visibility = View.VISIBLE
         thread(isDaemon = true) {
             val result: Any = try {
-                TorBoxApi(apiKey).link(item.id, next.id)
+                api.link(item.id, next.id)
             } catch (ex: TorBoxException) {
                 ex
             }
@@ -611,7 +610,7 @@ class PlayerActivity : Activity() {
                     }
                     is TorBoxException -> {
                         spinner.visibility = View.GONE
-                        toast("TorBox: ${result.detail}")
+                        toast("${Account.Name(this@PlayerActivity)}: ${result.detail}")
                     }
                 }
             }
